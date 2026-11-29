@@ -5,6 +5,14 @@
       "destination": "https://ainance-kiyora.onrender.com/api/:path*"
     },
     {
+      "source": "/health",
+      "destination": "https://ainance-kiyora.onrender.com/health"
+    },
+    {
+      "source": "/health/:path*",
+      "destination": "https://ainance-kiyora.onrender.com/health/:path*"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
