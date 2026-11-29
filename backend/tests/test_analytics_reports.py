@@ -521,3 +521,25 @@ class TestReportsCsvSecurityAndPerformance:
         assert res.json()["transaction_count"] == 200
         assert Decimal(res.json()["total_expenses"]) == Decimal("25000.00")
         assert elapsed < 3.0
+
+    def test_all_time_includes_future_dated_transactions(
+        self, live_client: tuple[TestClient, list[str]]
+    ) -> None:
+        tc, created = live_client
+        headers = _register_and_login(tc, created, "alltime_future", "AllTime Future")
+        sav = _create_account(tc, headers, "HDFC Savings", "savings", "50000.00")
+        cat = _create_category(tc, headers, "Travel", "expense")
+        today = dt.datetime.now(IST_TZ).date()
+        future_date = today + dt.timedelta(days=45)
+
+        _add_tx(tc, headers, sav["id"], "expense", "500.00", "Future Trip", future_date, cat["id"])
+
+        dash = tc.get("/api/v1/analytics/dashboard?period=all_time").json()
+        assert Decimal(dash["total_expenses"]) == Decimal("500.00")
+        assert len(dash["recent_transactions"]) == 1
+        assert dash["recent_transactions"][0]["description"] == "Future Trip"
+        assert dash["period_bounds"]["end_date"] == future_date.isoformat()
+
+        legacy = tc.get("/api/v1/finance/dashboard?period=all_time").json()
+        assert Decimal(legacy["total_expenses"]) == Decimal("500.00")
+        assert legacy["period_end"] == future_date.isoformat()

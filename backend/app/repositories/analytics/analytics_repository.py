@@ -72,9 +72,11 @@ class AnalyticsRepository:
             clauses.append(FinancialTransaction.source == source)
         return clauses
 
-    def get_earliest_transaction_date(self, db: Session, user_id: uuid.UUID) -> dt.date | None:
+    def _get_transaction_date_bound(
+        self, db: Session, user_id: uuid.UUID, agg_fn
+    ) -> dt.date | None:
         stmt = (
-            select(func.min(FinancialTransaction.transaction_date))
+            select(agg_fn(FinancialTransaction.transaction_date))
             .join(FinancialAccount, FinancialTransaction.account_id == FinancialAccount.id)
             .where(
                 FinancialTransaction.user_id == user_id,
@@ -83,6 +85,12 @@ class AnalyticsRepository:
             )
         )
         return db.execute(stmt).scalar()
+
+    def get_earliest_transaction_date(self, db: Session, user_id: uuid.UUID) -> dt.date | None:
+        return self._get_transaction_date_bound(db, user_id, func.min)
+
+    def get_latest_transaction_date(self, db: Session, user_id: uuid.UUID) -> dt.date | None:
+        return self._get_transaction_date_bound(db, user_id, func.max)
 
     def get_period_totals(
         self,

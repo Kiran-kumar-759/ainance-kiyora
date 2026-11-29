@@ -49,11 +49,17 @@ class DashboardService:
             if period == "all_time"
             else None
         )
+        latest = (
+            self.analytics_repo.get_latest_transaction_date(db, user.id)
+            if period == "all_time"
+            else None
+        )
         bounds = resolve_period_bounds(
             period=period,
             start_date=start_date,
             end_date=end_date,
             earliest_date=earliest,
+            latest_date=latest,
         )
 
         # Retrieve user's active accounts

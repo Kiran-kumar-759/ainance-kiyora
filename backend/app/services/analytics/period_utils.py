@@ -105,6 +105,7 @@ def resolve_period_bounds(
     end_date: dt.date | None = None,
     earliest_date: dt.date | None = None,
     reference_today: dt.date | None = None,
+    latest_date: dt.date | None = None,
 ) -> PeriodBounds:
     """
     Resolves deterministic inclusive date bounds in Asia/Kolkata for supported period presets
@@ -187,8 +188,8 @@ def resolve_period_bounds(
         is_partial = False
     else:  # all_time
         s_date = min(earliest_date, today) if earliest_date else dt.date(today.year, 1, 1)
-        e_date = today
-        label = "All Time"
+        e_date = max(latest_date, today) if latest_date else today
+        label = "All Time (Incl. Future)" if latest_date and latest_date > today else "All Time"
         is_partial = False
 
     days_in_period = (e_date - s_date).days + 1
@@ -272,8 +273,12 @@ def resolve_previous_period_bounds(
 
     # Equal-length preceding period for custom, this_week, last_year, all_time
     span_days = current.days_in_period
-    prev_end = current.start_date - dt.timedelta(days=1)
-    prev_start = prev_end - dt.timedelta(days=span_days - 1)
+    prev_end = current.start_date - dt.timedelta(days=1) if current.start_date > dt.date.min else dt.date.min
+    prev_start = (
+        prev_end - dt.timedelta(days=span_days - 1)
+        if prev_end.toordinal() > span_days
+        else dt.date.min
+    )
     return PeriodBounds(
         period="previous_custom",
         label=f"Preceding ({prev_start.strftime('%d/%m/%Y')} - {prev_end.strftime('%d/%m/%Y')})",

@@ -13,7 +13,7 @@ export const DASHBOARD_PERIOD_OPTIONS = [
   { id: 'last_quarter', label: 'Last Quarter' },
   { id: 'this_year', label: 'This Year' },
   { id: 'last_year', label: 'Last Year' },
-  { id: 'all_time', label: 'All Time' },
+  { id: 'all_time', label: 'All Time (Incl. Future)' },
   { id: 'custom', label: 'Custom Date Range' },
 ];
 

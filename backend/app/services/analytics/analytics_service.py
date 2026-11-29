@@ -96,13 +96,16 @@ class AnalyticsService:
         end_date: dt.date | None = None,
     ) -> PeriodBounds:
         earliest = None
+        latest = None
         if period == "all_time":
             earliest = self.analytics_repo.get_earliest_transaction_date(db, user.id)
+            latest = self.analytics_repo.get_latest_transaction_date(db, user.id)
         return resolve_period_bounds(
             period=period,
             start_date=start_date,
             end_date=end_date,
             earliest_date=earliest,
+            latest_date=latest,
         )
 
     def _bucket_range_and_label(self, bucket_start: dt.date, granularity: str) -> tuple[dt.date, dt.date, str]:
