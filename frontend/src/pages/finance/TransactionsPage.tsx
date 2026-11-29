@@ -141,6 +141,16 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     fetchTransactions();
   }, [page, accountId, txType, categoryId, source, sortBy, startDate, endDate]);
 
+  useEffect(() => {
+    const onLedgerUpdated = () => {
+      void fetchTransactions();
+      void financeApi.listAccounts(false).then(setAccounts).catch(() => {});
+    };
+    window.addEventListener('fs:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('fs:ledger-updated', onLedgerUpdated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, accountId, txType, categoryId, source, sortBy, startDate, endDate]);
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setPage(1);
@@ -419,6 +429,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
               <option value="">All Sources</option>
               <option value="manual">Manual Entry</option>
               <option value="demo_bank">Demo Bank</option>
+              <option value="mobile_upi_simulator">Mobile UPI (Demo)</option>
               <option value="csv_import">CSV Import</option>
               <option value="xlsx_import">XLSX Import</option>
               <option value="bill_payment">Bill Payment</option>
@@ -569,6 +580,10 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
                       {tx.source === 'demo_bank' ? (
                         <span className="px-2 py-0.5 bg-purple-50 text-purple-700 text-[10px] font-bold rounded-full border border-purple-200">
                           Demo Bank
+                        </span>
+                      ) : tx.source === 'mobile_upi_simulator' ? (
+                        <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 text-[10px] font-bold rounded-full border border-emerald-200">
+                          Mobile UPI (Demo)
                         </span>
                       ) : tx.source === 'csv_import' || tx.source === 'xlsx_import' ? (
                         <span className="px-2 py-0.5 bg-blue-50 text-blue-700 text-[10px] font-bold rounded-full border border-blue-200 uppercase">

@@ -139,6 +139,18 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onNavigate }) => {
     }
   }, [period, granularity, accountId, comparisonPreset]);
 
+  useEffect(() => {
+    const onLedgerUpdated = () => {
+      void fetchAnalytics();
+      if (selectedAccountId) {
+        void handleInspectAccount(selectedAccountId);
+      }
+    };
+    window.addEventListener('fs:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('fs:ledger-updated', onLedgerUpdated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period, customStart, customEnd, granularity, accountId, comparisonPreset, selectedAccountId]);
+
   const handleInspectAccount = async (accId: string) => {
     setSelectedAccountId(accId);
     try {

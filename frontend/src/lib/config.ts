@@ -1,5 +1,21 @@
+function resolveApiBaseUrl(): string {
+  const configured = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').trim();
+  if (typeof window !== 'undefined') {
+    const browserHost = window.location.hostname;
+    const isBrowserLoopback =
+      browserHost === 'localhost' || browserHost === '127.0.0.1' || browserHost === '::1';
+    const pointsToLocalApi =
+      configured.includes('127.0.0.1') || configured.includes('localhost');
+    // When accessed from a mobile device over LAN dev server, use same-origin Vite /api proxy
+    if (!isBrowserLoopback && pointsToLocalApi) {
+      return '';
+    }
+  }
+  return configured;
+}
+
 export const config = {
-  apiBaseUrl: import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000',
+  apiBaseUrl: resolveApiBaseUrl(),
   appTitle: import.meta.env.VITE_APP_TITLE || 'AI Personal Finance Manager',
   version: '0.1.0',
   phase: 'Phase 0 — Product Foundation + Functional Demo UI',

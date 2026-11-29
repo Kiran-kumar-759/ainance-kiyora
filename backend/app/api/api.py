@@ -17,6 +17,7 @@ from app.api.routes import (
     reports,
     subscriptions,
     system,
+    upi_simulator,
     users,
 )
 from app.api.routes.banking import connections
@@ -54,3 +55,4 @@ api_router.include_router(intelligence.router)
 api_router.include_router(forecasting.router)
 api_router.include_router(assistant.router)
 api_router.include_router(integrations.router)
+api_router.include_router(upi_simulator.router)

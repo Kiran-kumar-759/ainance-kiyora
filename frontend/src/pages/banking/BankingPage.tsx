@@ -10,6 +10,7 @@ import {
   X,
   Unplug,
   History,
+  Smartphone,
 } from 'lucide-react';
 import { financeApi } from '../../services/financeApi';
 import {
@@ -20,10 +21,12 @@ import {
 } from '../../types/finance';
 import { formatINR, formatDate } from '../../lib/formatters';
 import { BankCatalogSelector } from '../../components/banking/BankCatalogSelector';
+import { DesktopMobileUpiPanel } from '../../components/upi/DesktopMobileUpiPanel';
 import { BankInstitution } from '../../types/finance';
+import { TransactionNavigationFilters } from '../../types/analytics';
 
 interface BankingPageProps {
-  onNavigate: (view: string) => void;
+  onNavigate: (view: string, txFilters?: TransactionNavigationFilters) => void;
 }
 
 export const BankingPage: React.FC<BankingPageProps> = ({ onNavigate }) => {
@@ -241,6 +244,21 @@ export const BankingPage: React.FC<BankingPageProps> = ({ onNavigate }) => {
 
         <div className="flex items-center space-x-2">
           <button
+            type="button"
+            onClick={() => {
+              const el = document.getElementById('pay-from-mobile-demo');
+              if (el && typeof el.scrollIntoView === 'function') {
+                el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              } else {
+                onNavigate('mobile-upi');
+              }
+            }}
+            className="px-3 py-2 bg-emerald-600 text-white hover:bg-emerald-700 rounded-lg shadow-sm text-xs font-semibold inline-flex items-center space-x-1.5"
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Pay from Mobile (Demo)</span>
+          </button>
+          <button
             onClick={() => onNavigate('accounts')}
             className="px-3 py-2 bg-white text-gray-700 hover:bg-gray-50 border border-gray-200 rounded-lg shadow-sm text-xs font-medium"
           >
@@ -270,6 +288,11 @@ export const BankingPage: React.FC<BankingPageProps> = ({ onNavigate }) => {
           <span>{error}</span>
         </div>
       )}
+
+      {/* Pay from Mobile (Demo) Simulator */}
+      <div id="pay-from-mobile-demo">
+        <DesktopMobileUpiPanel onNavigate={onNavigate} />
+      </div>
 
       {/* Searchable Indian Bank Institution Catalog */}
       <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm space-y-4">

@@ -15,6 +15,7 @@ import { ForgotPasswordPage } from '../pages/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '../pages/auth/ResetPasswordPage';
 import { VerifyEmailPage } from '../pages/auth/VerifyEmailPage';
 import { TransactionNavigationFilters } from '../types/analytics';
+import { upiSimulatorApi } from '../services/upiSimulatorApi';
 
 // Lazy-load rich workspace modules so initial public bundle stays lean
 const DashboardPage = lazy(() =>
@@ -92,6 +93,16 @@ const GoalsPage = lazy(() =>
 const InsurancePage = lazy(() =>
   import('../pages/insurance/InsurancePage').then((m) => ({ default: m.InsurancePage }))
 );
+const DesktopMobileUpiPanel = lazy(() =>
+  import('../components/upi/DesktopMobileUpiPanel').then((m) => ({
+    default: m.DesktopMobileUpiPanel,
+  }))
+);
+const MobileUpiSimulatorPage = lazy(() =>
+  import('../pages/upi/MobileUpiSimulatorPage').then((m) => ({
+    default: m.MobileUpiSimulatorPage,
+  }))
+);
 
 const PROTECTED_VIEWS = new Set([
   'dashboard',
@@ -99,6 +110,7 @@ const PROTECTED_VIEWS = new Set([
   'transactions',
   'transfers',
   'banking',
+  'mobile-upi',
   'budgets',
   'goals',
   'imports',
@@ -128,6 +140,7 @@ const PUBLIC_STANDALONE_VIEWS = new Set([
   'forgot-password',
   'reset-password',
   'verify-email',
+  'upi-simulator',
 ]);
 
 const ViewLoader: React.FC = () => (
@@ -263,6 +276,54 @@ const AppContent: React.FC = () => {
     navigateWithUrl(view, { nextTxFilters: nextTxFilters || null });
   };
 
+  // Real-time desktop synchronization when mobile demo UPI payments complete from a phone
+  const lastSeenSuccessRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      import.meta.env.MODE === 'test' ||
+      currentView === 'upi-simulator' ||
+      currentView === 'login'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const syncLatestPayment = async (emitEvent: boolean) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      try {
+        const res = await upiSimulatorApi.listPayments({ limit: 5 });
+        if (cancelled) return;
+        const latestSuccess = res.items.find((p) => p.status === 'SUCCESSFUL');
+        if (latestSuccess) {
+          if (emitEvent && lastSeenSuccessRef.current !== null && lastSeenSuccessRef.current !== latestSuccess.id) {
+            window.dispatchEvent(
+              new CustomEvent('fs:ledger-updated', {
+                detail: { source: 'mobile_upi_simulator', payment: latestSuccess },
+              })
+            );
+            window.dispatchEvent(new Event('fs:notifications-changed'));
+          }
+          lastSeenSuccessRef.current = latestSuccess.id;
+        } else if (lastSeenSuccessRef.current === null) {
+          lastSeenSuccessRef.current = '';
+        }
+      } catch {
+        // Non-blocking background sync
+      }
+    };
+
+    void syncLatestPayment(false);
+    const timer = window.setInterval(() => {
+      void syncLatestPayment(true);
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isAuthenticated, currentView]);
+
   const renderContent = () => {
     switch (currentView) {
       case 'dashboard':
@@ -275,6 +336,10 @@ const AppContent: React.FC = () => {
         return <TransfersPage onNavigate={handleNavigate} />;
       case 'banking':
         return <BankingPage onNavigate={handleNavigate} />;
+      case 'mobile-upi':
+        return <DesktopMobileUpiPanel onNavigate={handleNavigate} />;
+      case 'upi-simulator':
+        return <MobileUpiSimulatorPage onNavigate={handleNavigate} />;
       case 'budgets':
         return <BudgetsPage onNavigate={handleNavigate} />;
       case 'goals':
@@ -377,11 +442,11 @@ const AppContent: React.FC = () => {
     }
   };
 
-  // Full-bleed Landing and Auth views without AppShell chrome
+  // Full-bleed Landing, Auth, and Mobile UPI Simulator views without AppShell chrome
   if (PUBLIC_STANDALONE_VIEWS.has(currentView)) {
     return (
       <div className="min-h-screen bg-slate-50">
-        {renderContent()}
+        <Suspense fallback={<ViewLoader />}>{renderContent()}</Suspense>
       </div>
     );
   }

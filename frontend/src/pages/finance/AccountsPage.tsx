@@ -66,6 +66,11 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({ onNavigate }) => {
 
   useEffect(() => {
     fetchAccounts();
+    const onLedgerUpdated = () => {
+      void fetchAccounts();
+    };
+    window.addEventListener('fs:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('fs:ledger-updated', onLedgerUpdated);
   }, []);
 
   const handleOpenAdd = () => {

@@ -305,6 +305,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate, userNa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period]);
 
+  useEffect(() => {
+    const onLedgerUpdated = () => {
+      void fetchDashboard(period);
+    };
+    window.addEventListener('fs:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('fs:ledger-updated', onLedgerUpdated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [period, customStart, customEnd]);
+
   const handleCategoryDrilldown = (categoryId: string | null) => {
     onNavigate('transactions', {
       categoryId: categoryId || undefined,

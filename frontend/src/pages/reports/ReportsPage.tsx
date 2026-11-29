@@ -271,6 +271,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onNavigate }) => {
               <option value="csv_import">CSV Import</option>
               <option value="xlsx_import">XLSX Import</option>
               <option value="demo_bank">Demo Bank</option>
+              <option value="mobile_upi_simulator">Mobile UPI (Demo)</option>
             </select>
           </div>
         </div>

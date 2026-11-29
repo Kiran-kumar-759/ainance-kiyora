@@ -83,7 +83,7 @@ class TransactionService:
 
         # Prevent asset account balance from going negative on expenses
         if (
-            source == "manual"
+            source in {"manual", "mobile_upi_simulator"}
             and req.transaction_type == "expense"
             and account.account_type not in {"credit_card", "loan_liability"}
             and req.amount > account.current_balance

@@ -9,6 +9,7 @@ TransactionType = Literal["income", "expense", "transfer"]
 TransactionSource = Literal[
     "manual",
     "demo_bank",
+    "mobile_upi_simulator",
     "csv_import",
     "xlsx_import",
     "bill_payment",

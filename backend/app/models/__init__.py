@@ -77,6 +77,11 @@ from app.models.subscriptions import (
     SubscriptionPriceHistory,
 )
 from app.models.system import SystemSetting
+from app.models.upi_simulator import (
+    DemoPayment,
+    DemoPaymentEvent,
+    DemoPaymentSession,
+)
 from app.models.user import User
 
 __all__ = [
@@ -142,4 +147,7 @@ __all__ = [
     "AiConversation",
     "AiMessage",
     "DocumentRagChunk",
+    "DemoPaymentSession",
+    "DemoPayment",
+    "DemoPaymentEvent",
 ]

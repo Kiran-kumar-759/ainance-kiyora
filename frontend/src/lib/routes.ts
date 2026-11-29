@@ -13,6 +13,8 @@ export const VIEW_PATHS: Record<string, string> = {
   transactions: '/transactions',
   transfers: '/transfers',
   banking: '/banking',
+  'mobile-upi': '/mobile-upi',
+  'upi-simulator': '/upi-simulator',
   budgets: '/budgets',
   goals: '/goals',
   imports: '/imports',
@@ -55,6 +57,8 @@ export const VIEW_DOCUMENT_TITLES: Record<string, string> = {
   transactions: 'Transactions Ledger — FinSight AI',
   transfers: 'Internal Transfers — FinSight AI',
   banking: 'Bank Connections — FinSight AI',
+  'mobile-upi': 'Pay from Mobile (Demo) — FinSight AI',
+  'upi-simulator': 'Mobile UPI Payment Simulator (Demo) — FinSight AI',
   budgets: 'Budgets — FinSight AI',
   goals: 'Savings Goals — FinSight AI',
   imports: 'Bank Statement Imports — FinSight AI',
@@ -114,7 +118,7 @@ export function getViewFromLocation(
 
   const token = params.get('token') || '';
   const action = params.get('action') || '';
-  if (token) {
+  if (token && !normalizedPath.startsWith('/upi-simulator')) {
     const tokenView =
       action === 'reset-password' || normalizedPath.includes('reset-password')
         ? 'reset-password'
@@ -158,6 +162,9 @@ export function syncBrowserUrl(
   options: { replace?: boolean; txFilters?: TransactionNavigationFilters | null } = {}
 ): void {
   if (typeof window === 'undefined' || !window.history) return;
+  if (view === 'upi-simulator' && window.location.pathname.toLowerCase().startsWith('/upi-simulator')) {
+    return;
+  }
   const targetUrl = getPathForView(view, options.txFilters);
   const currentUrl = `${window.location.pathname}${window.location.search}`;
   if (currentUrl === targetUrl) return;

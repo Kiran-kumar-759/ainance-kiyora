@@ -52,6 +52,7 @@ SOURCE_LABELS: dict[str, str] = {
     "csv_import": "CSV Import",
     "xlsx_import": "Excel Import",
     "demo_bank": "Demo Bank Sync",
+    "mobile_upi_simulator": "Mobile UPI (Demo)",
 }
 
 
