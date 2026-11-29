@@ -228,6 +228,19 @@ export const DesktopMobileUpiPanel: React.FC<DesktopMobileUpiPanelProps> = ({ on
     return `data:image/svg+xml;utf8,${encodeURIComponent(session.qr_svg)}`;
   }, [session?.qr_svg]);
 
+  // Desktop "Open" link uses current browser origin (e.g. localhost:5173) so it works
+  // even when the desktop has an outbound HTTP proxy configured for non-loopback IPs.
+  const desktopPreviewUrl = useMemo(() => {
+    if (!session?.mobile_access_url) return '';
+    if (typeof window === 'undefined') return session.mobile_access_url;
+    try {
+      const parsed = new URL(session.mobile_access_url);
+      return `${window.location.origin}${parsed.pathname}${parsed.search}`;
+    } catch {
+      return session.mobile_access_url;
+    }
+  }, [session?.mobile_access_url]);
+
   const latestPayment = session?.latest_payment || null;
   const countdown = session ? formatCountdown(session.expires_at, nowMs) : null;
 
@@ -375,7 +388,7 @@ export const DesktopMobileUpiPanel: React.FC<DesktopMobileUpiPanelProps> = ({ on
                       <span>{copied ? 'Copied' : 'Copy'}</span>
                     </button>
                     <a
-                      href={session.mobile_access_url}
+                      href={desktopPreviewUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="px-2.5 py-1.5 text-xs bg-slate-900 text-white hover:bg-slate-800 rounded-lg inline-flex items-center space-x-1"
