@@ -332,3 +332,10 @@ class BillRepository:
         )
         db.flush()
         return int(res.rowcount or 0)
+
+    def clear_notifications(self, db: Session, user_id: uuid.UUID) -> int:
+        from sqlalchemy import delete
+
+        res = db.execute(delete(Notification).where(Notification.user_id == user_id))
+        db.flush()
+        return int(res.rowcount or 0)

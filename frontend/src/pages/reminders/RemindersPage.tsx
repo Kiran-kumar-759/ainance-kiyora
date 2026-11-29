@@ -137,6 +137,19 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({ onNavigate }) => {
 
   useEffect(() => {
     void loadAll();
+    const syncInbox = async () => {
+      try {
+        const notifRes = await billsApi.listNotifications(false);
+        setNotifications(notifRes.items || []);
+        setUnreadCount(notifRes.unread_count ?? 0);
+      } catch {
+        // ignore transient refresh failure
+      }
+    };
+    window.addEventListener('fs:notifications-changed', syncInbox);
+    return () => {
+      window.removeEventListener('fs:notifications-changed', syncInbox);
+    };
   }, [loadAll]);
 
   const unifiedReminders = useMemo<UnifiedReminderRow[]>(() => {
@@ -327,6 +340,7 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({ onNavigate }) => {
       await billsApi.markNotificationRead(id);
       setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
       setUnreadCount((c) => Math.max(0, c - 1));
+      window.dispatchEvent(new Event('fs:notifications-changed'));
     } catch {
       // ignore
     }
@@ -337,9 +351,22 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({ onNavigate }) => {
       await billsApi.markAllNotificationsRead();
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
       setUnreadCount(0);
+      window.dispatchEvent(new Event('fs:notifications-changed'));
     } catch {
       // ignore
     }
+  };
+
+  const handleClearNotifications = async () => {
+    try {
+      await billsApi.clearNotifications?.();
+    } catch {
+      // ignore
+    }
+    setNotifications([]);
+    setUnreadCount(0);
+    window.dispatchEvent(new Event('fs:notifications-changed'));
+    pushToast({ tone: 'info', title: 'Notifications cleared' });
   };
 
   const statusBadge = (status: string) => {
@@ -470,7 +497,11 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({ onNavigate }) => {
             label: `Reminder Schedule & Logs (${unifiedReminders.length})`,
             icon: CalendarClock,
           },
-          { id: 'inbox', label: `In-App Inbox (${unreadCount} unread)`, icon: Bell },
+          {
+            id: 'inbox',
+            label: `In-App Inbox (${notifications.length}${unreadCount > 0 ? ` · ${unreadCount} unread` : ''})`,
+            icon: Bell,
+          },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeSection === tab.id;
@@ -918,18 +949,29 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({ onNavigate }) => {
       {/* SECTION 3: In-App Notification Inbox */}
       {activeSection === 'inbox' && (
         <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-card space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">In-App Notification History</h3>
-            {unreadCount > 0 && (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={handleMarkAllRead}
-                icon={<CheckCheck className="w-3.5 h-3.5" />}
-              >
-                Mark All Read
-              </Button>
-            )}
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-medium text-[#F5F7F5]">In-App Notification History</h3>
+            <div className="flex items-center gap-2">
+              {unreadCount > 0 && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={handleMarkAllRead}
+                  icon={<CheckCheck className="w-3.5 h-3.5" />}
+                >
+                  Mark All Read
+                </Button>
+              )}
+              {notifications.length > 0 && (
+                <Button
+                  variant="danger"
+                  size="xs"
+                  onClick={() => void handleClearNotifications()}
+                >
+                  Clear All
+                </Button>
+              )}
+            </div>
           </div>
 
           {notifications.length === 0 ? (

@@ -169,7 +169,7 @@ describe('AssistantPage (Phase 10)', () => {
     render(<AssistantPage onNavigate={mockNavigate} />);
 
     await waitFor(() => {
-      expect(screen.getByText('AI Personal Finance Assistant')).toBeInTheDocument();
+      expect(screen.getByText('Kiyora AI')).toBeInTheDocument();
     });
 
     expect(screen.getByText('Personal Financial Records & Documents')).toBeInTheDocument();
@@ -251,13 +251,13 @@ describe('AssistantPage (Phase 10)', () => {
     render(<AssistantPage onNavigate={mockNavigate} />);
 
     await waitFor(() => {
-      expect(screen.getByPlaceholderText(/Ask about spending/i)).toBeInTheDocument();
+      expect(screen.getByPlaceholderText(/Start your request|Reply to Kiyora/i)).toBeInTheDocument();
     });
 
-    const input = screen.getByPlaceholderText(/Ask about spending/i);
+    const input = screen.getByPlaceholderText(/Start your request|Reply to Kiyora/i);
     fireEvent.change(input, { target: { value: 'Spent 450 rupees on Swiggy lunch today' } });
 
-    fireEvent.click(screen.getByRole('button', { name: /Draft Expense/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Open in new view/i }));
 
     await waitFor(() => {
       expect(screen.getByRole('dialog', { name: /Review Voice Expense Draft/i })).toBeInTheDocument();
@@ -300,7 +300,7 @@ describe('AssistantPage (Phase 10)', () => {
       expect(assistantApi.createConversation).toHaveBeenCalled();
     });
 
-    const input = screen.getByPlaceholderText(/Ask about spending/i);
+    const input = screen.getByPlaceholderText(/Start your request|Reply to Kiyora/i);
     fireEvent.change(input, { target: { value: 'How is my savings rate?' } });
     fireEvent.click(screen.getByRole('button', { name: /^Send$/i }));
 
@@ -349,6 +349,50 @@ describe('AssistantPage (Phase 10)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Read Aloud/i }));
 
     await waitFor(() => {
+      expect(assistantApi.synthesizeSpeech).toHaveBeenCalled();
+      expect(playSpy).toHaveBeenCalled();
+    });
+
+    vi.unstubAllGlobals();
+  });
+
+  it('falls back to backend WAV synthesis when speechSynthesis exists but has zero OS voices', async () => {
+    vi.mocked(assistantApi.synthesizeSpeech).mockResolvedValue(
+      new Blob(['RIFF'], { type: 'audio/wav' })
+    );
+    const playSpy = vi.fn().mockResolvedValue(undefined);
+    const speakSpy = vi.fn();
+    vi.stubGlobal('speechSynthesis', {
+      getVoices: vi.fn(() => []),
+      speak: speakSpy,
+      cancel: vi.fn(),
+    });
+    vi.stubGlobal(
+      'Audio',
+      vi.fn().mockImplementation(() => ({
+        play: playSpy,
+        pause: vi.fn(),
+        onended: null,
+        onerror: null,
+      }))
+    );
+    if (!URL.createObjectURL) {
+      URL.createObjectURL = vi.fn(() => 'blob:mock-wav-2');
+    }
+    if (!URL.revokeObjectURL) {
+      URL.revokeObjectURL = vi.fn();
+    }
+
+    render(<AssistantPage onNavigate={mockNavigate} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Read Aloud/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Read Aloud/i }));
+
+    await waitFor(() => {
+      expect(speakSpy).not.toHaveBeenCalled();
       expect(assistantApi.synthesizeSpeech).toHaveBeenCalled();
       expect(playSpy).toHaveBeenCalled();
     });
@@ -523,10 +567,10 @@ describe('AssistantPage (Phase 10)', () => {
     render(<AssistantPage onNavigate={mockNavigate} />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Voice$/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Dictate$/i })).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /^Voice$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Dictate$/i }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Stop Mic/i })).toBeInTheDocument();
     });
@@ -536,7 +580,7 @@ describe('AssistantPage (Phase 10)', () => {
       expect(assistantApi.transcribeVoice).toHaveBeenCalledTimes(1);
     });
     await waitFor(() => {
-      expect(screen.getByPlaceholderText(/Ask about spending/i)).toHaveValue(
+      expect(screen.getByPlaceholderText(/Start your request|Reply to Kiyora/i)).toHaveValue(
         'Can I buy a Sony TV?'
       );
     });

@@ -31,6 +31,8 @@ import { UserAiPreference, WebProviderId, WebProviderStatus } from '../../types/
 import { PrivacyDataSummary, UserSession } from '../../types/auth';
 import { IntegrationItem } from '../../types/integrations';
 
+import { BrandShowcaseTab } from './BrandShowcaseTab';
+
 interface SettingsPageProps {
   onNavigate: (view: string) => void;
 }
@@ -42,7 +44,8 @@ type SettingsTabId =
   | 'notifications'
   | 'ai'
   | 'privacy'
-  | 'application';
+  | 'application'
+  | 'brand';
 
 const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: React.ElementType }[] = [
   { id: 'profile', label: 'Profile & Account', icon: UserIcon },
@@ -52,6 +55,7 @@ const SETTINGS_TABS: { id: SettingsTabId; label: string; icon: React.ElementType
   { id: 'ai', label: 'AI Assistant', icon: Bot },
   { id: 'privacy', label: 'Privacy & Data', icon: Database },
   { id: 'application', label: 'Application', icon: Layout },
+  { id: 'brand', label: 'Brand & Icons', icon: Sparkles },
 ];
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
@@ -144,7 +148,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
     setMonthlySummary(np.monthly_summary ?? true);
     setDefaultLandingView(
       (np.default_landing_view as 'dashboard' | 'analytics' | 'assistant' | 'bills' | 'transactions') ||
-        'dashboard'
+      'dashboard'
     );
     setCompactSidebar(Boolean(np.compact_sidebar ?? false));
   }, [preferences]);
@@ -386,21 +390,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight flex items-center space-x-2">
-            <Settings className="w-5 h-5 text-indigo-600" />
-            <span>Settings Center</span>
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Manage your profile, password & active sessions, Indian localization, reminder channels, AI preferences, privacy disclosures, and workspace defaults.
-          </p>
+      <div className="fs-panel p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3.5">
+          <div className="w-10 h-10 rounded-xl bg-[#8BEE42]/10 border border-[#8BEE42]/25 text-[#8BEE42] grid place-items-center shrink-0">
+            <Settings className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-xl font-medium text-[#F5F7F5] tracking-tight">Settings Center</h2>
+            <p className="text-xs text-[#A0AAA4] mt-0.5">
+              Manage your profile, security &amp; sessions, localization, notification channels, AI preferences, and privacy controls.
+            </p>
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2 self-start">
+        <div className="flex flex-wrap gap-2 self-start sm:self-center">
           <button
             type="button"
             onClick={() => onNavigate('reminders')}
-            className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 transition-colors"
+            className="inline-flex items-center space-x-1.5 px-3 py-2 text-xs font-medium text-[#8BEE42] bg-[#8BEE42]/10 border border-[#8BEE42]/25 rounded-xl hover:bg-[#8BEE42]/15 transition-colors"
           >
             <Bell className="w-3.5 h-3.5" />
             <span>Reminders &amp; Channels</span>
@@ -408,7 +414,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
           <button
             type="button"
             onClick={() => onNavigate('integrations')}
-            className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+            className="inline-flex items-center space-x-1.5 px-3 py-2 text-xs font-medium text-[#F5F7F5] bg-white/[0.04] border border-white/[0.1] rounded-xl hover:border-[#8BEE42]/30 transition-colors"
           >
             <Plug className="w-3.5 h-3.5" />
             <span>Integrations</span>
@@ -419,11 +425,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
       {statusMessage && (
         <div
           role="status"
-          className={`p-3 rounded-xl border text-xs flex items-center space-x-2 ${
-            statusMessage.type === 'success'
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-              : 'bg-rose-50 text-rose-800 border-rose-200'
-          }`}
+          className={`p-3 rounded-xl border text-xs flex items-center space-x-2 ${statusMessage.type === 'success'
+            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            : 'bg-rose-50 text-rose-800 border-rose-200'
+            }`}
         >
           {statusMessage.type === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
@@ -451,11 +456,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center space-x-2.5 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'bg-white border border-slate-200/80 text-slate-600 hover:bg-slate-50'
-                }`}
+                className={`flex items-center space-x-2.5 px-3.5 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap transition-colors ${active
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'bg-white border border-slate-200/80 text-slate-600 hover:bg-slate-50'
+                  }`}
               >
                 <Icon className={`w-4 h-4 ${active ? 'text-emerald-400' : 'text-slate-400'}`} />
                 <span>{tab.label}</span>
@@ -880,18 +884,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
 
               {smtpItem && (
                 <div
-                  className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
-                    smtpItem.connected
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-amber-50 border-amber-200 text-amber-900'
-                  }`}
+                  className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${smtpItem.connected
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}
                 >
                   <span>
                     <strong>Email Transport Status:</strong>{' '}
                     {smtpItem.connected
                       ? `SMTP active via ${String(smtpItem.safe_metadata.host || '')}:${String(
-                          smtpItem.safe_metadata.port || ''
-                        )}`
+                        smtpItem.safe_metadata.port || ''
+                      )}`
                       : 'SMTP is currently unconfigured on the server (in-app notifications remain active).'}
                   </span>
                   <button
@@ -1030,9 +1033,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
                       >
                         <div className="font-semibold text-slate-900">{wp.display_name}</div>
                         <div
-                          className={`text-[11px] mt-1 font-medium ${
-                            wp.configured ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
+                          className={`text-[11px] mt-1 font-medium ${wp.configured ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
                         >
                           {wp.configured ? 'Server Key Configured' : 'Unconfigured on Server'}
                         </div>
@@ -1245,7 +1247,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
                 </label>
 
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-[11px] text-slate-600">
-                  <strong>Theme Mode:</strong> Light financial slate theme is active (dark theme switching is not configured in this release).
+                  <strong>Theme Mode:</strong> Dark Obsidian &amp; Lime FinSight AI theme is active across the workspace.
                 </div>
               </div>
 
@@ -1268,6 +1270,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
               </div>
             </form>
           )}
+
+          {/* 8. BRAND & ICONS SHOWCASE */}
+          {activeTab === 'brand' && <BrandShowcaseTab />}
         </div>
       </div>
 
@@ -1284,15 +1289,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
               {confirmSessionAction.type === 'all'
                 ? 'Log Out From All Devices?'
                 : confirmSessionAction.session.is_current
-                ? 'Sign Out of Current Session?'
-                : 'Revoke Selected Session?'}
+                  ? 'Sign Out of Current Session?'
+                  : 'Revoke Selected Session?'}
             </h3>
             <p className="text-xs text-slate-600">
               {confirmSessionAction.type === 'all'
                 ? 'All active sessions including your current browser will be invalidated immediately.'
                 : confirmSessionAction.session.is_current
-                ? 'You will be signed out of this browser and redirected to the sign-in screen.'
-                : 'That device will no longer have access until the user signs in again.'}
+                  ? 'You will be signed out of this browser and redirected to the sign-in screen.'
+                  : 'That device will no longer have access until the user signs in again.'}
             </p>
             <div className="flex justify-end space-x-2">
               <button

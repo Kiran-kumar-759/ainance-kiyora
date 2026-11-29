@@ -33,6 +33,20 @@ export function encodePcmWav(chunks: Float32Array[], inputSampleRate: number): B
   }
 
   const downsampled = downsampleTo16k(merged, inputSampleRate);
+  let mean = 0;
+  for (let i = 0; i < downsampled.length; i += 1) {
+    mean += downsampled[i];
+  }
+  mean = downsampled.length > 0 ? mean / downsampled.length : 0;
+
+  let peak = 0;
+  for (let i = 0; i < downsampled.length; i += 1) {
+    const abs = Math.abs(downsampled[i] - mean);
+    if (abs > peak) peak = abs;
+  }
+  // Auto-gain quiet speech (skip pure noise floor) without clipping
+  const gain = peak > 0.002 && peak < 0.55 ? Math.min(12, 0.7 / peak) : 1;
+
   const buffer = new ArrayBuffer(44 + downsampled.length * 2);
   const view = new DataView(buffer);
 
@@ -58,7 +72,7 @@ export function encodePcmWav(chunks: Float32Array[], inputSampleRate: number): B
 
   let dataOffset = 44;
   for (let i = 0; i < downsampled.length; i += 1) {
-    const s = Math.max(-1, Math.min(1, downsampled[i]));
+    const s = Math.max(-1, Math.min(1, (downsampled[i] - mean) * gain));
     view.setInt16(dataOffset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
     dataOffset += 2;
   }
@@ -102,12 +116,19 @@ export async function startPcmWavCapture(
     copy.set(input);
     chunks.push(copy);
 
+    let mean = 0;
+    let count = 0;
+    for (let i = 0; i < input.length; i += 4) {
+      mean += input[i];
+      count += 1;
+    }
+    mean = count > 0 ? mean / count : 0;
     let sq = 0;
     for (let i = 0; i < input.length; i += 4) {
-      const v = input[i];
+      const v = input[i] - mean;
       sq += v * v;
     }
-    const rms = Math.sqrt(sq / Math.max(1, Math.ceil(input.length / 4)));
+    const rms = Math.sqrt(sq / Math.max(1, count));
     if (rms > peakRms) peakRms = rms;
     const pct = Math.min(100, Math.round(rms * 450));
     onLevel(pct);

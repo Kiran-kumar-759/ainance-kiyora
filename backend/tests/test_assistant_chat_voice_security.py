@@ -455,6 +455,52 @@ def test_voice_transcribe_and_speak_endpoints(assistant_api_client, monkeypatch)
     assert stt_on.json()["transcript"] == "Spent 450 rupees on Swiggy lunch"
     assert stt_on.json()["provider"] == "groq:whisper-large-v3-turbo"
 
+    # 4. Silent / DC-offset-only WAV is rejected cleanly before hallucinating 'Thank you.'
+    import io
+    import wave
+
+    silent_buf = io.BytesIO()
+    with wave.open(silent_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes((b"\x20\x00") * 3200)
+    stt_silent = tc.post(
+        "/api/v1/assistant/voice/transcribe",
+        files={"audio": ("silent.wav", silent_buf.getvalue(), "audio/wav")},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert stt_silent.status_code == 400
+    assert "No audible speech" in stt_silent.json()["detail"]
+
+    # 5. Whisper 'Thank you.' silence hallucination (high no_speech_prob) triggers retry / 400 rejection
+    class _HallucinationResp:
+        text = "Thank you."
+        segments = [{"no_speech_prob": 0.85}]
+
+    class _HallucinatingTranscriptions:
+        def create(self, **kwargs):
+            return _HallucinationResp()
+
+    class _HallucinatingClient:
+        class audio:
+            transcriptions = _HallucinatingTranscriptions()
+
+    monkeypatch.setattr(GroqAiProvider, "_get_client", lambda self: _HallucinatingClient())
+    tone_buf = io.BytesIO()
+    with wave.open(tone_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"".join((i % 50 * 400).to_bytes(2, "little", signed=True) for i in range(1600)))
+    stt_hall = tc.post(
+        "/api/v1/assistant/voice/transcribe",
+        files={"audio": ("noisy.wav", tone_buf.getvalue(), "audio/wav")},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert stt_hall.status_code == 400
+    assert "Thank you" not in stt_hall.json().get("detail", "")
+
 
 def test_chat_bill_action_draft_and_no_unconfirmed_bill_write(assistant_api_client):
     tc, created_emails = assistant_api_client

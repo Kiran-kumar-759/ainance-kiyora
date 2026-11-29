@@ -27,6 +27,8 @@ import { formatDate, formatINR } from '../../lib/formatters';
 import { ColumnMappingStep } from './ColumnMappingStep';
 import { TransactionReviewStep } from './TransactionReviewStep';
 import { WorkspaceStarterBanner } from '../../components/finance/WorkspaceStarterBanner';
+import { ConfirmDialog } from '../../components/ui/Primitives';
+import { useToast } from '../../components/ui/ToastProvider';
 
 interface ImportsPageProps {
   onNavigate: (view: string) => void;
@@ -41,6 +43,9 @@ type ActiveSubScreen =
   | 'details';
 
 export const ImportsPage: React.FC<ImportsPageProps> = ({ onNavigate }) => {
+  const { pushToast } = useToast();
+  const [confirmDeleteBatch, setConfirmDeleteBatch] = useState<ImportBatch | null>(null);
+  const [deletingBatchBusy, setDeletingBatchBusy] = useState(false);
   const [overview, setOverview] = useState<ImportCenterOverview | null>(null);
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -204,14 +209,29 @@ export const ImportsPage: React.FC<ImportsPageProps> = ({ onNavigate }) => {
     }
   };
 
-  const handleDeleteBatch = async (batch: ImportBatch) => {
-    if (!confirm(`Cancel and delete import "${batch.original_filename}"?`)) return;
+  const handleDeleteBatch = (batch: ImportBatch) => {
+    setConfirmDeleteBatch(batch);
+  };
+
+  const confirmDeleteBatchAction = async () => {
+    if (!confirmDeleteBatch) return;
+    const batch = confirmDeleteBatch;
     setError(null);
+    setDeletingBatchBusy(true);
     try {
       await importsApi.deleteImport(batch.id);
+      setConfirmDeleteBatch(null);
       await loadCenterData();
+      pushToast({
+        tone: 'info',
+        title: `Deleted Import: ${batch.original_filename}`,
+        description: 'Import batch and staged rows removed.',
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to delete import batch.');
+    } finally {
+      setDeletingBatchBusy(false);
     }
   };
 
@@ -880,6 +900,16 @@ export const ImportsPage: React.FC<ImportsPageProps> = ({ onNavigate }) => {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteBatch)}
+        title={`Delete import "${confirmDeleteBatch?.original_filename ?? ''}"?`}
+        description="Pending staged rows will be discarded. Already committed transactions remain unaffected unless reversed."
+        confirmLabel="Delete Import"
+        loading={deletingBatchBusy}
+        onCancel={() => setConfirmDeleteBatch(null)}
+        onConfirm={() => void confirmDeleteBatchAction()}
+      />
     </div>
   );
 };

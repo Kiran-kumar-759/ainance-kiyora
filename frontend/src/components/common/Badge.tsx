@@ -7,12 +7,12 @@ interface BadgeProps {
 }
 
 const variantClasses: Record<NonNullable<BadgeProps['variant']>, string> = {
-  success: 'bg-emerald-50 text-emerald-700 border-emerald-200/90',
-  warning: 'bg-amber-50 text-amber-800 border-amber-200/90',
-  danger: 'bg-rose-50 text-rose-700 border-rose-200/90',
-  neutral: 'bg-slate-100 text-slate-700 border-slate-200/90',
-  info: 'bg-indigo-50 text-indigo-700 border-indigo-200/90',
-  violet: 'bg-violet-50 text-violet-700 border-violet-200/90',
+  success: 'bg-emerald-500/15 text-[#36D98A] border-emerald-500/30',
+  warning: 'bg-amber-400/15 text-[#f5c36b] border-amber-400/30',
+  danger: 'bg-rose-500/15 text-[#FF7A7A] border-rose-500/30',
+  neutral: 'bg-white/[0.07] text-[#A0AAA4] border-white/[0.1]',
+  info: 'bg-[#8BEE42]/15 text-[#8BEE42] border-[#8BEE42]/30',
+  violet: 'bg-[#A78BFA]/15 text-[#A78BFA] border-[#A78BFA]/30',
 };
 
 export const Badge: React.FC<BadgeProps> = ({

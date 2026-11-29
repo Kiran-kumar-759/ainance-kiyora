@@ -111,7 +111,8 @@ class ReminderService:
             rem_at = self._compute_reminder_at_utc(bill.due_date, offset, user_timezone)
             if key in existing_by_key:
                 rem = existing_by_key[key]
-                if rem.delivery_status == "pending":
+                if rem.delivery_status in {"pending", "cancelled"}:
+                    rem.delivery_status = "pending"
                     rem.channels = channels
                     rem.reminder_at = rem_at
                     rem.is_enabled = True
@@ -188,7 +189,8 @@ class ReminderService:
             rem_at = self._compute_reminder_at_utc(target_date, offset, user_timezone)
             if key in existing_by_key:
                 rem = existing_by_key[key]
-                if rem.delivery_status == "pending":
+                if rem.delivery_status in {"pending", "cancelled"}:
+                    rem.delivery_status = "pending"
                     rem.channels = channels
                     rem.reminder_at = rem_at
                     rem.is_enabled = True

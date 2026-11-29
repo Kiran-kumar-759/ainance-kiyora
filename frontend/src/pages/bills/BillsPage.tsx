@@ -32,6 +32,8 @@ import {
   BillFormModal,
   RecordPaymentModal,
 } from './BillModals';
+import { ConfirmDialog } from '../../components/ui/Primitives';
+import { useToast } from '../../components/ui/ToastProvider';
 
 interface BillsPageProps {
   onNavigate: (view: string) => void;
@@ -47,6 +49,9 @@ type BillsTab =
   | 'notifications';
 
 export const BillsPage: React.FC<BillsPageProps> = ({ onNavigate }) => {
+  const { pushToast } = useToast();
+  const [confirmArchiveBillObj, setConfirmArchiveBillObj] = useState<Bill | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
   const [activeTab, setActiveTab] = useState<BillsTab>('all');
   const [overview, setOverview] = useState<BillsOverview | null>(null);
   const [bills, setBills] = useState<Bill[]>([]);
@@ -145,19 +150,48 @@ export const BillsPage: React.FC<BillsPageProps> = ({ onNavigate }) => {
       const res = await billsApi.processReminders();
       setReminderBanner(res);
       await loadData();
+      window.dispatchEvent(new Event('fs:notifications-changed'));
+      if (res.processed_count > 0) {
+        pushToast({
+          tone: 'success',
+          title: `Processed ${res.processed_count} reminder${res.processed_count === 1 ? '' : 's'}`,
+          description: `${res.notifications_created} in-app alerts, ${res.delivered_count} delivered.`,
+        });
+      } else {
+        pushToast({
+          tone: 'info',
+          title: 'No Due Reminders to Dispatch',
+          description: 'Active reminders are already delivered or scheduled for upcoming dates.',
+        });
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to process due reminders.');
     }
   };
 
-  const handleArchiveBill = async (bill: Bill) => {
-    if (!confirm(`Archive "${bill.bill_name}"? Historical payments will remain intact.`)) return;
+  const handleArchiveBill = (bill: Bill) => {
+    setConfirmArchiveBillObj(bill);
+  };
+
+  const confirmArchiveAction = async () => {
+    if (!confirmArchiveBillObj) return;
+    const bill = confirmArchiveBillObj;
+    setArchiveBusy(true);
     try {
       await billsApi.archiveBill(bill.id);
+      setConfirmArchiveBillObj(null);
       setDetailsBill(null);
       await loadData();
+      window.dispatchEvent(new Event('fs:notifications-changed'));
+      pushToast({
+        tone: 'info',
+        title: `Archived Bill: ${bill.bill_name}`,
+        description: 'Historical payments and ledger entries remain intact.',
+      });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to archive bill.');
+    } finally {
+      setArchiveBusy(false);
     }
   };
 
@@ -838,7 +872,19 @@ export const BillsPage: React.FC<BillsPageProps> = ({ onNavigate }) => {
           setIsFormOpen(false);
           setEditingBill(null);
           if (detailsBill && detailsBill.id === saved.id) setDetailsBill(saved);
+          const proc = await Promise.resolve(billsApi.processReminders?.()).catch(() => null);
           await loadData();
+          window.dispatchEvent(new Event('fs:notifications-changed'));
+          pushToast({
+            tone: 'success',
+            title: `Saved Bill: ${saved.bill_name}`,
+            description:
+              proc && proc.processed_count > 0
+                ? `${proc.processed_count} due reminder notification dispatched immediately.`
+                : saved.reminder_enabled
+                ? 'Reminder schedule synced cleanly.'
+                : undefined,
+          });
         }}
       />
 
@@ -869,6 +915,17 @@ export const BillsPage: React.FC<BillsPageProps> = ({ onNavigate }) => {
           await loadData();
         }}
         onArchive={handleArchiveBill}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmArchiveBillObj)}
+        title={`Archive "${confirmArchiveBillObj?.bill_name ?? ''}"?`}
+        description="Pending reminder schedules for this bill will pause, while historical payment records remain intact."
+        confirmLabel="Archive Bill"
+        tone="warning"
+        loading={archiveBusy}
+        onCancel={() => setConfirmArchiveBillObj(null)}
+        onConfirm={() => void confirmArchiveAction()}
       />
     </div>
   );

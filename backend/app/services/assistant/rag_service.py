@@ -192,15 +192,21 @@ def retrieve_personal_documents(
     except Exception:
         sims = [0.0] * len(chunks)
 
-    q_tokens = {tok for tok in re.findall(r"[a-z0-9]{2,}", (query or "").lower())}
+    q_tokens = {
+        tok
+        for tok in re.findall(r"[a-z0-9]{2,}", (query or "").lower())
+        if tok not in {"my", "the", "and", "for", "with", "what", "how", "can", "from", "this", "that"}
+    }
     scored: list[tuple[float, DocumentRagChunk]] = []
     for sim, chunk in zip(sims, chunks):
         c_tokens = set(re.findall(r"[a-z0-9]{2,}", f"{chunk.source_title} {chunk.content}".lower()))
-        overlap = len(q_tokens & c_tokens) / max(1, len(q_tokens))
+        overlap = len(q_tokens & c_tokens) / max(1, len(q_tokens)) if q_tokens else 0.0
+        raw_relevance = float(sim) + (0.35 * overlap)
+        # Never allow confirmation boost alone to pass zero-relevance documents into context
+        if raw_relevance < 0.08:
+            continue
         boost = 0.05 if chunk.is_confirmed_source else 0.0
-        total_score = float(sim) + (0.35 * overlap) + boost
-        if total_score > 0.04:
-            scored.append((total_score, chunk))
+        scored.append((raw_relevance + boost, chunk))
 
     scored.sort(key=lambda x: x[0], reverse=True)
     selected = [chunk for _, chunk in scored[:top_k]]

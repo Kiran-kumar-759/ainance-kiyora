@@ -13,20 +13,30 @@ function toNum(v: string | number | null | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function buildSmoothPath(pts: [number, number][]): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M${pts[0][0]},${pts[0][1]}`;
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length; i += 1) {
+    const cx = (pts[i - 1][0] + pts[i][0]) / 2;
+    d += ` C${cx},${pts[i - 1][1]} ${cx},${pts[i][1]} ${pts[i][0]},${pts[i][1]}`;
+  }
+  return d;
+}
+
 const CHART_COLORS = [
-  '#2563eb',
-  '#10b981',
-  '#f59e0b',
-  '#ef4444',
-  '#8b5cf6',
-  '#06b6d4',
-  '#ec4899',
-  '#64748b',
+  '#A78BFA',
+  '#8BEE42',
+  '#36D98A',
+  '#5B9CFF',
+  '#F472B6',
+  '#22D3EE',
+  '#68736C',
 ];
 
 export const EmptyChartState: React.FC<{ message: string }> = ({ message }) => (
-  <div className="h-52 flex flex-col items-center justify-center text-center border border-dashed border-gray-200 rounded-xl bg-gray-50/50 px-4">
-    <p className="text-xs font-medium text-gray-500">{message}</p>
+  <div className="h-52 flex flex-col items-center justify-center text-center border border-dashed border-white/[0.12] rounded-xl bg-[#0D1210] px-4">
+    <p className="text-xs font-medium text-[#68736C]">{message}</p>
   </div>
 );
 
@@ -47,7 +57,6 @@ export const IncomeVsExpenseBarChart: React.FC<BarChartProps> = ({ series, perio
     ...series.flatMap((p) => [toNum(p.income), toNum(p.expenses)])
   );
 
-  // Sample labels if many points so axis stays legible on mobile/desktop
   const labelStep = Math.max(1, Math.ceil(series.length / 8));
   const width = 620;
   const height = 220;
@@ -66,21 +75,21 @@ export const IncomeVsExpenseBarChart: React.FC<BarChartProps> = ({ series, perio
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center space-x-4">
-          <span className="inline-flex items-center space-x-1.5 text-gray-600">
-            <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" />
+          <span className="inline-flex items-center space-x-1.5 text-[#A0AAA4]">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#8BEE42] inline-block" />
             <span>Income</span>
           </span>
-          <span className="inline-flex items-center space-x-1.5 text-gray-600">
-            <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" />
+          <span className="inline-flex items-center space-x-1.5 text-[#A0AAA4]">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#A78BFA] inline-block" />
             <span>Expenses</span>
           </span>
-          {periodLabel && <span className="text-gray-400">• {periodLabel}</span>}
+          {periodLabel && <span className="text-[#68736C]">• {periodLabel}</span>}
         </div>
         {hovered && (
-          <div className="text-[11px] bg-slate-900 text-white px-2.5 py-1 rounded-md shadow-sm">
+          <div className="text-[11px] bg-[#17211B] border border-[#8BEE42]/30 text-[#F5F7F5] px-2.5 py-1 rounded-lg shadow-sm">
             <span className="font-semibold mr-2">{hovered.label}:</span>
-            <span className="text-emerald-300 mr-2">+{formatINR(hovered.income)}</span>
-            <span className="text-rose-300">-{formatINR(hovered.expenses)}</span>
+            <span className="text-[#8BEE42] mr-2">+{formatINR(hovered.income)}</span>
+            <span className="text-[#A78BFA]">-{formatINR(hovered.expenses)}</span>
           </div>
         )}
       </div>
@@ -101,7 +110,7 @@ export const IncomeVsExpenseBarChart: React.FC<BarChartProps> = ({ series, perio
                 x2={width - padR}
                 y1={y}
                 y2={y}
-                stroke="#e2e8f0"
+                stroke="rgba(255,255,255,0.07)"
                 strokeDasharray="3 3"
               />
             );
@@ -111,7 +120,7 @@ export const IncomeVsExpenseBarChart: React.FC<BarChartProps> = ({ series, perio
             x2={width - padR}
             y1={padT + plotH}
             y2={padT + plotH}
-            stroke="#cbd5e1"
+            stroke="rgba(255,255,255,0.14)"
           />
 
           {series.map((pt, idx) => {
@@ -134,7 +143,7 @@ export const IncomeVsExpenseBarChart: React.FC<BarChartProps> = ({ series, perio
                   width={barW}
                   height={Math.max(inc > 0 ? 2 : 0, incH)}
                   rx={3}
-                  fill={hoveredIdx === idx ? '#059669' : '#10b981'}
+                  fill={hoveredIdx === idx ? '#a4f562' : '#8BEE42'}
                 >
                   <title>{`${pt.label} Income: ${formatINR(pt.income)}`}</title>
                 </rect>
@@ -144,7 +153,7 @@ export const IncomeVsExpenseBarChart: React.FC<BarChartProps> = ({ series, perio
                   width={barW}
                   height={Math.max(exp > 0 ? 2 : 0, expH)}
                   rx={3}
-                  fill={hoveredIdx === idx ? '#dc2626' : '#f43f5e'}
+                  fill={hoveredIdx === idx ? '#c0a9ff' : '#A78BFA'}
                 >
                   <title>{`${pt.label} Expenses: ${formatINR(pt.expenses)}`}</title>
                 </rect>
@@ -153,7 +162,8 @@ export const IncomeVsExpenseBarChart: React.FC<BarChartProps> = ({ series, perio
                     x={centerX}
                     y={height - 10}
                     textAnchor="middle"
-                    className="fill-gray-500 text-[10px]"
+                    fill="#68736C"
+                    fontSize="10"
                   >
                     {pt.label}
                   </text>
@@ -177,7 +187,7 @@ interface TrendLineChartProps {
 export const TrendLineChart: React.FC<TrendLineChartProps> = ({
   series,
   metric = 'expenses',
-  color = '#2563eb',
+  color = '#A78BFA',
   label = 'Trend',
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -186,6 +196,7 @@ export const TrendLineChart: React.FC<TrendLineChartProps> = ({
     return <EmptyChartState message={`No data available for ${label.toLowerCase()}.`} />;
   }
 
+  const resolvedColor = color === '#f43f5e' ? '#A78BFA' : color === '#2563eb' ? '#8BEE42' : color;
   const values = series.map((p) => toNum(p[metric]));
   const minVal = Math.min(0, ...values);
   const maxVal = Math.max(1, ...values);
@@ -209,15 +220,20 @@ export const TrendLineChart: React.FC<TrendLineChartProps> = ({
     return { x, y, pt, val };
   });
 
-  const polyline = coords.map((c) => `${c.x},${c.y}`).join(' ');
+  const smooth = buildSmoothPath(coords.map((c) => [c.x, c.y]));
+  const areaPath =
+    coords.length > 1
+      ? `${smooth} L${coords[coords.length - 1].x},${padT + plotH} L${coords[0].x},${padT + plotH}Z`
+      : '';
   const hovered = hoveredIdx !== null ? coords[hoveredIdx] : null;
+  const gradId = `tl-${metric}-${label.replace(/\W+/g, '')}`;
 
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between text-xs min-h-[24px]">
-        <span className="font-medium text-gray-600">{label}</span>
+        <span className="font-medium text-[#A0AAA4]">{label}</span>
         {hovered && (
-          <span className="px-2.5 py-0.5 bg-slate-900 text-white rounded text-[11px] font-medium">
+          <span className="px-2.5 py-0.5 bg-[#17211B] border border-[#8BEE42]/30 text-[#F5F7F5] rounded-md text-[11px] font-medium">
             {hovered.pt.label}: {formatINR(hovered.val)}
           </span>
         )}
@@ -228,16 +244,23 @@ export const TrendLineChart: React.FC<TrendLineChartProps> = ({
         role="img"
         aria-label={label}
       >
+        <defs>
+          <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stopColor={resolvedColor} stopOpacity="0.35" />
+            <stop offset="1" stopColor={resolvedColor} stopOpacity="0" />
+          </linearGradient>
+        </defs>
         <line
           x1={padL}
           x2={width - padR}
           y1={padT + plotH - ((0 - minVal) / span) * plotH}
           y2={padT + plotH - ((0 - minVal) / span) * plotH}
-          stroke="#cbd5e1"
+          stroke="rgba(255,255,255,0.1)"
           strokeDasharray="4 4"
         />
+        {areaPath && <path d={areaPath} fill={`url(#${gradId})`} />}
         {coords.length > 1 && (
-          <polyline fill="none" stroke={color} strokeWidth={2.5} points={polyline} />
+          <path d={smooth} fill="none" stroke={resolvedColor} strokeWidth={2.4} />
         )}
         {coords.map((c, idx) => (
           <g
@@ -250,8 +273,8 @@ export const TrendLineChart: React.FC<TrendLineChartProps> = ({
               cx={c.x}
               cy={c.y}
               r={hoveredIdx === idx ? 5.5 : 3.5}
-              fill="#ffffff"
-              stroke={color}
+              fill="#0D1210"
+              stroke={resolvedColor}
               strokeWidth={2.5}
             >
               <title>{`${c.pt.label}: ${formatINR(c.val)}`}</title>
@@ -261,7 +284,8 @@ export const TrendLineChart: React.FC<TrendLineChartProps> = ({
                 x={c.x}
                 y={height - 10}
                 textAnchor="middle"
-                className="fill-gray-500 text-[10px]"
+                fill="#68736C"
+                fontSize="10"
               >
                 {c.pt.label}
               </text>
@@ -277,34 +301,39 @@ interface CategoryDonutProps {
   items: CategoryBreakdownItem[];
   totalAmount: string | number;
   onSelectCategory?: (categoryId: string | null, categoryName: string) => void;
+  stacked?: boolean;
 }
 
 export const CategoryDonutChart: React.FC<CategoryDonutProps> = ({
   items,
   totalAmount,
   onSelectCategory,
+  stacked = true,
 }) => {
+  const [hoveredCatIdx, setHoveredCatIdx] = useState<number | null>(null);
+
   if (!items || items.length === 0 || toNum(totalAmount) <= 0) {
     return <EmptyChartState message="No categorized transactions for this period." />;
   }
 
   const topItems = items.slice(0, 7);
   const total = toNum(totalAmount);
-  const radius = 58;
+  const radius = 64;
   const circumference = 2 * Math.PI * radius;
   let accumulatedPct = 0;
 
   return (
-    <div className="flex flex-col sm:flex-row items-center gap-6">
-      <div className="relative w-40 h-40 flex-shrink-0">
+    <div className={stacked ? 'flex flex-col items-center gap-4' : 'flex flex-col sm:flex-row items-center gap-6'}>
+      <div className="relative w-44 h-44 flex-shrink-0 mx-auto">
         <svg viewBox="0 0 160 160" className="w-full h-full -rotate-90" role="img" aria-label="Category spending donut chart">
-          <circle cx="80" cy="80" r={radius} fill="none" stroke="#f1f5f9" strokeWidth="22" />
+          <circle cx="80" cy="80" r={radius} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="18" />
           {topItems.map((cat, idx) => {
             const pct = Math.max(0, toNum(cat.total_amount) / total);
-            const dash = pct * circumference;
+            const dash = Math.max(0, pct * circumference - 3);
             const offset = -accumulatedPct * circumference;
             accumulatedPct += pct;
             const strokeColor = cat.category_color || CHART_COLORS[idx % CHART_COLORS.length];
+            const dimmed = hoveredCatIdx !== null && hoveredCatIdx !== idx;
             return (
               <circle
                 key={`${cat.category_id || 'uncat'}-${idx}`}
@@ -313,10 +342,13 @@ export const CategoryDonutChart: React.FC<CategoryDonutProps> = ({
                 r={radius}
                 fill="none"
                 stroke={strokeColor}
-                strokeWidth="22"
+                strokeWidth="18"
                 strokeDasharray={`${dash} ${circumference}`}
                 strokeDashoffset={offset}
-                className={onSelectCategory ? 'cursor-pointer hover:opacity-80 transition-opacity' : ''}
+                style={{ opacity: dimmed ? 0.25 : 1, transition: 'opacity 0.2s' }}
+                className={onSelectCategory ? 'cursor-pointer' : ''}
+                onMouseEnter={() => setHoveredCatIdx(idx)}
+                onMouseLeave={() => setHoveredCatIdx(null)}
                 onClick={() => onSelectCategory?.(cat.category_id || null, cat.category_name)}
               >
                 <title>{`${cat.category_name}: ${formatINR(cat.total_amount)} (${cat.percentage}%)`}</title>
@@ -325,32 +357,37 @@ export const CategoryDonutChart: React.FC<CategoryDonutProps> = ({
           })}
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-2">
-          <span className="text-[10px] font-semibold uppercase text-gray-400">Total</span>
-          <span className="text-xs font-bold text-gray-900">{formatINR(totalAmount)}</span>
+          <span className="text-[10px] font-semibold uppercase text-[#68736C]">Total</span>
+          <span className="text-sm font-medium text-[#F5F7F5] tabular-nums">{formatINR(totalAmount)}</span>
         </div>
       </div>
 
-      <div className="flex-1 w-full space-y-2">
+      <div className="flex-1 w-full space-y-1.5">
         {topItems.map((cat, idx) => {
           const dotColor = cat.category_color || CHART_COLORS[idx % CHART_COLORS.length];
+          const isHovered = hoveredCatIdx === idx;
           return (
             <button
               key={`${cat.category_id || 'uncat'}-legend-${idx}`}
               type="button"
+              onMouseEnter={() => setHoveredCatIdx(idx)}
+              onMouseLeave={() => setHoveredCatIdx(null)}
               onClick={() => onSelectCategory?.(cat.category_id || null, cat.category_name)}
-              className="w-full flex items-center justify-between text-xs p-1.5 rounded-lg hover:bg-gray-50 transition-colors text-left"
+              className={`w-full flex items-center justify-between text-xs px-2.5 py-2 rounded-lg transition-colors text-left ${
+                isHovered ? 'bg-white/[0.07]' : 'hover:bg-white/[0.05]'
+              }`}
             >
               <span className="flex items-center space-x-2 min-w-0">
                 <span
-                  className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                  className="w-2.5 h-2.5 rounded-[3px] flex-shrink-0"
                   style={{ backgroundColor: dotColor }}
                 />
-                <span className="font-medium text-gray-800 truncate">{cat.category_name}</span>
-                <span className="text-[10px] text-gray-400">({cat.transaction_count})</span>
+                <span className="font-medium text-[#F5F7F5] truncate">{cat.category_name}</span>
+                <span className="text-[10px] text-[#68736C]">({cat.transaction_count})</span>
               </span>
-              <span className="font-semibold text-gray-900 whitespace-nowrap ml-2">
+              <span className="font-medium text-[#F5F7F5] tabular-nums whitespace-nowrap ml-2">
                 {formatINR(cat.total_amount)}{' '}
-                <span className="text-gray-400 font-normal">({cat.percentage}%)</span>
+                <span className="text-[#68736C] font-normal">({cat.percentage}%)</span>
               </span>
             </button>
           );
@@ -382,19 +419,19 @@ export const HorizontalCategoryBarChart: React.FC<{
               <button
                 type="button"
                 onClick={() => onSelectCategory?.(cat.category_id || null, cat.category_name)}
-                className="font-semibold text-gray-800 hover:text-blue-600 text-left inline-flex items-center space-x-1.5"
+                className="font-medium text-[#F5F7F5] hover:text-[#8BEE42] text-left inline-flex items-center space-x-1.5 transition-colors"
               >
                 <span>{cat.category_name}</span>
-                <span className="text-[10px] font-normal text-gray-400">
+                <span className="text-[10px] font-normal text-[#68736C]">
                   ({cat.transaction_count} txns)
                 </span>
               </button>
-              <span className="font-bold text-gray-900">
+              <span className="font-semibold text-[#F5F7F5] tabular-nums">
                 {formatINR(cat.total_amount)}{' '}
-                <span className="text-xs font-normal text-gray-500">({cat.percentage}%)</span>
+                <span className="text-xs font-normal text-[#68736C]">({cat.percentage}%)</span>
               </span>
             </div>
-            <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
+            <div className="w-full h-2 bg-white/[0.07] rounded-full overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{ width: `${pctWidth}%`, backgroundColor: color }}
@@ -422,7 +459,7 @@ export const AccountBalanceDistributionChart: React.FC<{
     <div className="space-y-4">
       {assets.length > 0 && (
         <div className="space-y-2">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#36D98A]">
             Assets (Available Balances)
           </div>
           {assets.map((a) => {
@@ -431,11 +468,11 @@ export const AccountBalanceDistributionChart: React.FC<{
             return (
               <div key={a.account_id} className="space-y-1 text-xs">
                 <div className="flex justify-between">
-                  <span className="font-medium text-gray-800">{a.name}</span>
-                  <span className="font-bold text-emerald-700">{formatINR(a.current_balance)}</span>
+                  <span className="font-medium text-[#F5F7F5]">{a.name}</span>
+                  <span className="font-semibold text-[#36D98A] tabular-nums">{formatINR(a.current_balance)}</span>
                 </div>
-                <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${pct}%` }} />
+                <div className="w-full h-2 bg-white/[0.07] rounded-full overflow-hidden">
+                  <div className="h-full bg-[#36D98A] rounded-full" style={{ width: `${pct}%` }} />
                 </div>
               </div>
             );
@@ -444,8 +481,8 @@ export const AccountBalanceDistributionChart: React.FC<{
       )}
 
       {liabilities.length > 0 && (
-        <div className="space-y-2 pt-2 border-t border-gray-100">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700">
+        <div className="space-y-2 pt-3 border-t border-white/[0.08]">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#FF7A7A]">
             Liabilities (Credit Card Debt — Not Available Cash)
           </div>
           {liabilities.map((a) => {
@@ -454,11 +491,11 @@ export const AccountBalanceDistributionChart: React.FC<{
             return (
               <div key={a.account_id} className="space-y-1 text-xs">
                 <div className="flex justify-between">
-                  <span className="font-medium text-gray-800">{a.name}</span>
-                  <span className="font-bold text-rose-700">-{formatINR(a.current_balance)}</span>
+                  <span className="font-medium text-[#F5F7F5]">{a.name}</span>
+                  <span className="font-semibold text-[#FF7A7A] tabular-nums">-{formatINR(a.current_balance)}</span>
                 </div>
-                <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-rose-500 rounded-full" style={{ width: `${pct}%` }} />
+                <div className="w-full h-2 bg-white/[0.07] rounded-full overflow-hidden">
+                  <div className="h-full bg-[#FF7A7A] rounded-full" style={{ width: `${pct}%` }} />
                 </div>
               </div>
             );
@@ -477,9 +514,9 @@ export const PeriodComparisonBarChart: React.FC<{
   netSavings: ComparisonMetric;
 }> = ({ currentLabel, previousLabel, income, expenses, netSavings }) => {
   const rows = [
-    { label: 'Income', metric: income, color: '#10b981' },
-    { label: 'Expenses', metric: expenses, color: '#f43f5e' },
-    { label: 'Net Savings', metric: netSavings, color: '#2563eb' },
+    { label: 'Income', metric: income, color: '#36D98A' },
+    { label: 'Expenses', metric: expenses, color: '#A78BFA' },
+    { label: 'Net Savings', metric: netSavings, color: '#5B9CFF' },
   ];
 
   const maxVal = Math.max(
@@ -493,12 +530,12 @@ export const PeriodComparisonBarChart: React.FC<{
   return (
     <div className="space-y-4">
       <div className="flex items-center space-x-4 text-xs">
-        <span className="inline-flex items-center space-x-1.5 text-gray-700 font-medium">
-          <span className="w-3 h-3 rounded bg-slate-800 inline-block" />
+        <span className="inline-flex items-center space-x-1.5 text-[#F5F7F5] font-medium">
+          <span className="w-3 h-3 rounded bg-[#8BEE42] inline-block" />
           <span>{currentLabel}</span>
         </span>
-        <span className="inline-flex items-center space-x-1.5 text-gray-500">
-          <span className="w-3 h-3 rounded bg-slate-300 inline-block" />
+        <span className="inline-flex items-center space-x-1.5 text-[#68736C]">
+          <span className="w-3 h-3 rounded bg-[#68736C] inline-block" />
           <span>{previousLabel}</span>
         </span>
       </div>
@@ -509,21 +546,21 @@ export const PeriodComparisonBarChart: React.FC<{
         return (
           <div key={r.label} className="space-y-1.5 text-xs">
             <div className="flex justify-between font-medium">
-              <span className="text-gray-800">{r.label}</span>
-              <span className="text-gray-600">
+              <span className="text-[#F5F7F5]">{r.label}</span>
+              <span className="text-[#A0AAA4] tabular-nums">
                 {formatINR(r.metric.current_value)} vs {formatINR(r.metric.previous_value)}
               </span>
             </div>
             <div className="space-y-1">
-              <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
+              <div className="w-full h-2.5 bg-white/[0.07] rounded-full overflow-hidden">
                 <div
                   className="h-full rounded-full"
                   style={{ width: `${(cur / maxVal) * 100}%`, backgroundColor: r.color }}
                 />
               </div>
-              <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
+              <div className="w-full h-2 bg-white/[0.07] rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-slate-400 rounded-full"
+                  className="h-full bg-[#68736C]/60 rounded-full"
                   style={{ width: `${(prev / maxVal) * 100}%` }}
                 />
               </div>

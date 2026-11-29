@@ -688,6 +688,7 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
         idempotency_key: idemKey,
         mark_as_fully_paid: markPaid,
       });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
       onRecorded(updated);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to record payment.');
@@ -1118,43 +1119,63 @@ export const BillDetailsModal: React.FC<BillDetailsModalProps> = ({
 
         {/* Scheduled Reminders */}
         <div>
-          <h4 className="font-bold text-gray-800 mb-2">
-            Reminder Schedule ({bill.reminders.length})
-          </h4>
-          {bill.reminders.length === 0 ? (
-            <p className="text-gray-500 p-3 bg-gray-50 rounded-lg">No reminders configured.</p>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {bill.reminders.map((r) => (
-                <div
-                  key={r.id}
-                  className="p-2.5 border border-gray-200 rounded-lg flex items-center justify-between"
-                >
-                  <div>
-                    <div className="font-semibold text-gray-800">
-                      {r.offset_days === 0 ? 'On due date' : `${r.offset_days} day(s) before`}
-                    </div>
-                    <div className="text-[11px] text-gray-500">
-                      Channels: {r.channels.join(', ')} • {formatDate(r.reminder_at)}
-                    </div>
+          {(() => {
+            const activeReminders = bill.reminders.filter((r) => r.delivery_status !== 'cancelled');
+            const cancelledReminders = bill.reminders.filter((r) => r.delivery_status === 'cancelled');
+            const renderCard = (r: Bill['reminders'][number]) => (
+              <div
+                key={r.id}
+                className="p-2.5 border border-gray-200 rounded-lg flex items-center justify-between"
+              >
+                <div>
+                  <div className="font-semibold text-gray-800">
+                    {r.offset_days === 0 ? 'On due date' : `${r.offset_days} day(s) before`}
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                      r.delivery_status === 'delivered'
-                        ? 'bg-emerald-50 text-emerald-700'
-                        : r.delivery_status === 'cancelled'
-                          ? 'bg-gray-100 text-gray-500'
-                          : r.delivery_status === 'unavailable' || r.delivery_status === 'partial'
-                            ? 'bg-amber-50 text-amber-700'
-                            : 'bg-blue-50 text-blue-700'
-                    }`}
-                  >
-                    {r.delivery_status}
-                  </span>
+                  <div className="text-[11px] text-gray-500">
+                    Channels: {r.channels.join(', ')} • {formatDate(r.reminder_at)}
+                  </div>
                 </div>
-              ))}
-            </div>
-          )}
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    r.delivery_status === 'delivered'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : r.delivery_status === 'cancelled'
+                        ? 'bg-gray-100 text-gray-500'
+                        : r.delivery_status === 'unavailable' || r.delivery_status === 'partial'
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-blue-50 text-blue-700'
+                  }`}
+                >
+                  {r.delivery_status}
+                </span>
+              </div>
+            );
+
+            return (
+              <>
+                <h4 className="font-bold text-gray-800 mb-2">
+                  Reminder Schedule ({activeReminders.length} active)
+                </h4>
+                {activeReminders.length === 0 ? (
+                  <p className="text-gray-500 p-3 bg-gray-50 rounded-lg">No active reminders configured.</p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {activeReminders.map(renderCard)}
+                  </div>
+                )}
+                {cancelledReminders.length > 0 && (
+                  <details className="mt-2.5 text-[11px] text-gray-500">
+                    <summary className="cursor-pointer hover:text-gray-700 select-none">
+                      Show {cancelledReminders.length} superseded / cancelled reminder schedule(s)
+                    </summary>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 opacity-75">
+                      {cancelledReminders.map(renderCard)}
+                    </div>
+                  </details>
+                )}
+              </>
+            );
+          })()}
         </div>
 
         {/* Supporting Documents */}

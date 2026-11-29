@@ -222,6 +222,17 @@ class SubscriptionService:
             reminders=[BillReminderResponse.model_validate(r) for r in (sub.reminders or [])],
         )
 
+    @staticmethod
+    def _platform_key(name: str | None, provider: str | None) -> str:
+        raw = (provider or name or "").strip().lower()
+        for sep in (" - ", " – ", " | ", "(", "/"):
+            if sep in raw:
+                raw = raw.split(sep, 1)[0].strip()
+        for suffix in (" india", " premium", " individual", " family", " duo", " student", " pro", " plus", " basic", " mobile"):
+            if raw.endswith(suffix) and len(raw) > len(suffix) + 2:
+                raw = raw[: -len(suffix)].strip()
+        return " ".join(raw.split())
+
     def create_subscription(
         self, db: Session, user: User, req: SubscriptionCreateRequest
     ) -> SubscriptionResponse:
@@ -229,6 +240,27 @@ class SubscriptionService:
         user_today = resolve_user_today(tz)
         cat_id = self._resolve_category_id(db, user, req.financial_category_id)
         self._validate_account(db, user, req.linked_account_id)
+
+        req_name_norm = " ".join(req.subscription_name.strip().lower().split())
+        req_plat_key = self._platform_key(req.subscription_name, req.provider_name)
+        existing_subs = db.scalars(
+            select(Subscription).where(
+                Subscription.user_id == user.id,
+                Subscription.status.in_(("active", "trial", "paused")),
+            )
+        ).all()
+        for existing in existing_subs:
+            ex_name_norm = " ".join((existing.subscription_name or "").strip().lower().split())
+            ex_plat_key = self._platform_key(existing.subscription_name, existing.provider_name)
+            if req_name_norm == ex_name_norm or (req_plat_key and ex_plat_key and req_plat_key == ex_plat_key):
+                platform_label = existing.provider_name or existing.subscription_name
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        f'A subscription for "{platform_label}" already exists ("{existing.subscription_name}"). '
+                        "Edit or cancel the existing plan instead of adding a duplicate."
+                    ),
+                )
 
         anchor_day = req.next_renewal_date.day if req.next_renewal_date else req.start_date.day
         next_renewal = req.next_renewal_date
@@ -545,8 +577,70 @@ class SubscriptionService:
                 status_code=400, detail="Cannot advance renewal on cancelled/archived subscription."
             )
         tz = self._user_tz(user)
-        base = sub.next_renewal_date or resolve_user_today(tz)
-        sub.previous_renewal_date = base
+        user_today = resolve_user_today(tz)
+        base = sub.next_renewal_date or user_today
+        cycle_label = base.strftime("%b %Y")
+
+        # Enforce explicit linked payment account whenever subscription carries an amount.
+        account: FinancialAccount | None = None
+        if sub.amount is not None and Decimal(sub.amount) > Decimal("0.00"):
+            if sub.linked_account_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="No payment account is linked to this subscription. Please select an account to record payment.",
+                )
+            linked = self.account_repo.get_by_id(db, sub.linked_account_id, user.id)
+            if linked is None or linked.status != "active" or linked.account_type == "loan_liability":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="The linked payment account is unavailable or archived. Please select another account.",
+                )
+            if linked.account_type != "credit_card" and Decimal(linked.current_balance or 0) < Decimal(sub.amount):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f'Insufficient balance in "{linked.name}" to pay {sub.subscription_name}.',
+                )
+            account = linked
+
+        created_payment: SubscriptionPayment | None = None
+        if sub.amount is not None and Decimal(sub.amount) > Decimal("0.00") and account is not None:
+            cat_id = sub.financial_category_id or self._resolve_category_id(db, user, None)
+            method = sub.preferred_payment_method or "upi"
+            tx_req = TransactionCreateRequest(
+                account_id=account.id,
+                transaction_type="expense",
+                amount=Decimal(sub.amount),
+                currency=sub.currency,
+                category_id=cat_id,
+                description=f"Subscription Payment: {sub.subscription_name} ({cycle_label})",
+                merchant_payee=sub.provider_name or sub.subscription_name,
+                transaction_date=user_today,
+                notes=f"Marked as paid for {cycle_label} via {method.upper()}",
+            )
+            created_tx = self.transaction_service.create_transaction(
+                db=db,
+                user=user,
+                req=tx_req,
+                source="subscription_payment",
+                commit=False,
+            )
+            created_payment = SubscriptionPayment(
+                user_id=user.id,
+                subscription_id=sub.id,
+                financial_account_id=account.id,
+                transaction_id=created_tx.id,
+                amount_paid=Decimal(sub.amount),
+                currency=sub.currency,
+                payment_date=user_today,
+                payment_method=method,
+                payment_status="completed",
+                notes=f"Marked as paid for {cycle_label}",
+            )
+            self.sub_repo.create_payment(db, created_payment)
+            sub.previous_renewal_date = user_today
+        else:
+            sub.previous_renewal_date = base
+
         sub.next_renewal_date = advance_subscription_renewal(
             base,
             sub.billing_frequency,
@@ -557,6 +651,29 @@ class SubscriptionService:
             sub.status = "active"
         db.add(sub)
         self.reminder_service.sync_reminders_for_subscription(db, sub, user_timezone=tz)
+        next_label = (
+            sub.next_renewal_date.strftime("%d/%m/%Y") if sub.next_renewal_date else "Updated"
+        )
+        if created_payment is not None and account is not None:
+            notif_msg = (
+                f'Marked "{sub.subscription_name}" (₹{Decimal(sub.amount):,.2f}) as paid for {cycle_label} from '
+                f"{account.name}. Next renewal: {next_label}."
+            )
+        else:
+            notif_msg = (
+                f'Marked "{sub.subscription_name}" ({cycle_label}) cycle complete. Next renewal: {next_label}.'
+            )
+        self.bill_repo.create_notification(
+            db,
+            Notification(
+                user_id=user.id,
+                title=f"Subscription Paid: {sub.subscription_name}",
+                message=notif_msg,
+                notification_type="subscription_paid",
+                related_subscription_id=sub.id,
+                dedupe_key=f"sub-cycle:{sub.id}:{next_label}:{int(dt.datetime.now(dt.UTC).timestamp() * 1000)}",
+            ),
+        )
         db.commit()
         db.expire_all()
         return self.get_subscription(db, user, sub.id)

@@ -38,7 +38,7 @@ def list_transactions(
     start_date: dt.date | None = Query(None, description="Start date (YYYY-MM-DD)"),
     end_date: dt.date | None = Query(None, description="End date (YYYY-MM-DD)"),
     search: str | None = Query(None, description="Search description, payee, notes"),
-    sort_by: str = Query("date_desc", description="date_desc, date_asc, amount_desc, amount_asc"),
+    sort_by: str = Query("date_desc", description="date_desc, date_asc, amount_desc, amount_asc, created_desc"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),

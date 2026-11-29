@@ -6,8 +6,10 @@ from decimal import Decimal
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.models.bills import Notification
 from app.models.finance import FinancialTransaction
 from app.models.user import User
+from app.repositories.bills.bill_repository import BillRepository
 from app.repositories.finance.account_repository import AccountRepository
 from app.repositories.finance.category_repository import CategoryRepository
 from app.repositories.finance.transaction_repository import TransactionRepository
@@ -136,6 +138,25 @@ class TransactionService:
                 description=tx.description,
                 currency=tx.currency,
             )
+
+            if source == "manual" and tx.transaction_type in {"expense", "income"}:
+                BillRepository().create_notification(
+                    db,
+                    Notification(
+                        user_id=user.id,
+                        title=(
+                            f"{'Income' if tx.transaction_type == 'income' else 'Expense'} Recorded: "
+                            f"{tx.description}"
+                        ),
+                        message=(
+                            f"{'Received' if tx.transaction_type == 'income' else 'Paid'} "
+                            f"₹{Decimal(tx.amount):,.2f} in {account.name} on "
+                            f"{tx.transaction_date.strftime('%d/%m/%Y')}."
+                        ),
+                        notification_type=f"transaction_{tx.transaction_type}",
+                        dedupe_key=f"tx-manual:{tx.id}",
+                    ),
+                )
 
             if commit:
                 db.commit()

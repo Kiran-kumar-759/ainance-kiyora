@@ -1078,3 +1078,8 @@ class BillService:
         updated = self.bill_repo.mark_all_notifications_read(db, user.id)
         db.commit()
         return {"marked_read": updated}
+
+    def clear_notifications(self, db: Session, user: User) -> dict[str, int]:
+        deleted = self.bill_repo.clear_notifications(db, user.id)
+        db.commit()
+        return {"deleted": deleted}

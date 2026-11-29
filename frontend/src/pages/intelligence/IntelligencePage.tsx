@@ -34,6 +34,7 @@ import {
   TransactionCategorizationList,
 } from '../../types/intelligence';
 import { formatDate, formatINR } from '../../lib/formatters';
+import { OrbBadge } from '../../components/ui/Primitives';
 
 interface IntelligencePageProps {
   onNavigate: (view: string) => void;
@@ -361,8 +362,8 @@ export const IntelligencePage: React.FC<IntelligencePageProps> = ({ onNavigate }
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
-            <Sparkles className="w-6 h-6 text-indigo-600" />
+          <h2 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-3">
+            <OrbBadge size={40} label="FinSight AI Intelligence" />
             <span>AI Expense Intelligence</span>
           </h2>
           <p className="text-sm text-slate-500 mt-1">

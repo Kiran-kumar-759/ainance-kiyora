@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { authApi } from '../services/authApi';
+import { setActiveWorkspaceUser } from '../lib/workspaceStore';
 import { AuthResponse, User, UserPreferences } from '../types/auth';
 
 interface AuthContextType {
@@ -29,6 +30,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await authApi.getCsrf();
       const me = await authApi.getMe();
+      setActiveWorkspaceUser(me.id);
       setUser(me);
       try {
         const prefs = await authApi.getPreferences();
@@ -37,6 +39,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Fallback default
       }
     } catch {
+      setActiveWorkspaceUser(null);
       setUser(null);
       setPreferences(null);
     } finally {
@@ -51,6 +54,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const handleSessionExpired = (event: Event) => {
       const detail = (event as CustomEvent<string>).detail;
+      setActiveWorkspaceUser(null);
       setUser(null);
       setPreferences(null);
       setError(detail || 'Your session has expired. Please sign in again.');
@@ -64,6 +68,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (email: string, password: string): Promise<User> => {
     setError(null);
     const res = await authApi.login(email, password);
+    setActiveWorkspaceUser(res.user.id);
     setUser(res.user);
     try {
       const prefs = await authApi.getPreferences();
@@ -89,6 +94,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Clear client state even if network fails
     } finally {
+      setActiveWorkspaceUser(null);
       setUser(null);
       setPreferences(null);
     }
@@ -97,10 +103,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshUser = async (): Promise<void> => {
     try {
       const me = await authApi.getMe();
+      setActiveWorkspaceUser(me.id);
       setUser(me);
       const prefs = await authApi.getPreferences();
       setPreferences(prefs);
     } catch {
+      setActiveWorkspaceUser(null);
       setUser(null);
     }
   };

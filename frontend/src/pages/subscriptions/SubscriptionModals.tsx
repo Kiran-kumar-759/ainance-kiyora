@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { subscriptionsApi } from '../../services/phase6Api';
 import { financeApi } from '../../services/financeApi';
+import { ConfirmDialog } from '../../components/ui/Primitives';
+import { useToast } from '../../components/ui/ToastProvider';
 import { FinancialAccount, FinancialTransaction } from '../../types/finance';
 import {
   Subscription,
@@ -36,10 +38,24 @@ import {
 export const SUBSCRIPTION_CATEGORIES: { id: SubscriptionCategory; label: string }[] =
   SUBSCRIPTION_CATEGORY_CATALOG.map((c) => ({ id: c.id, label: c.label }));
 
+function normalizePlatformKey(name: string, provider?: string | null): string {
+  let raw = (provider || name || '').trim().toLowerCase();
+  for (const sep of [' - ', ' – ', ' | ', '(', '/']) {
+    if (raw.includes(sep)) raw = raw.split(sep)[0].trim();
+  }
+  for (const suffix of [' india', ' premium', ' individual', ' family', ' duo', ' student', ' pro', ' plus', ' basic', ' mobile']) {
+    if (raw.endsWith(suffix) && raw.length > suffix.length + 2) {
+      raw = raw.slice(0, -suffix.length).trim();
+    }
+  }
+  return raw.replace(/\s+/g, ' ');
+}
+
 interface SubFormModalProps {
   isOpen: boolean;
   editingSub: Subscription | null;
   accounts: FinancialAccount[];
+  existingSubscriptions?: Subscription[];
   initialDraft?: {
     name?: string;
     provider?: string;
@@ -55,6 +71,7 @@ export const SubscriptionFormModal: React.FC<SubFormModalProps> = ({
   isOpen,
   editingSub,
   accounts,
+  existingSubscriptions = [],
   initialDraft,
   onClose,
   onSaved,
@@ -178,6 +195,22 @@ export const SubscriptionFormModal: React.FC<SubFormModalProps> = ({
     if (!name.trim()) {
       setError('Subscription name is required.');
       return;
+    }
+    if (!editingSub && existingSubscriptions.length > 0) {
+      const reqName = name.trim().toLowerCase().replace(/\s+/g, ' ');
+      const reqPlat = normalizePlatformKey(name, provider);
+      const dup = existingSubscriptions.find((s) => {
+        if (s.status === 'cancelled' || s.status === 'archived') return false;
+        const exName = (s.subscription_name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const exPlat = normalizePlatformKey(s.subscription_name, s.provider_name);
+        return exName === reqName || (Boolean(reqPlat) && Boolean(exPlat) && exPlat === reqPlat);
+      });
+      if (dup) {
+        setError(
+          `A subscription for "${dup.provider_name || dup.subscription_name}" already exists ("${dup.subscription_name}"). Edit the existing plan instead of adding a duplicate.`
+        );
+        return;
+      }
     }
     setSubmitting(true);
     setError(null);
@@ -656,6 +689,7 @@ export const SubscriptionPaymentModal: React.FC<SubPaymentModalProps> = ({
         idempotency_key: idemKey,
         advance_renewal_date: advanceRenewal,
       });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
       onRecorded(updated);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to record payment.');
@@ -822,6 +856,8 @@ export const SubscriptionDetailsModal: React.FC<SubDetailsModalProps> = ({
   onRecordPayment,
   onUpdated,
 }) => {
+  const { pushToast } = useToast();
+  const [confirmSubAction, setConfirmSubAction] = useState<'cancel' | 'archive' | null>(null);
   const [newPrice, setNewPrice] = useState('');
   const [effDate, setEffDate] = useState(new Date().toISOString().split('T')[0]);
   const [reason, setReason] = useState('');
@@ -841,12 +877,20 @@ export const SubscriptionDetailsModal: React.FC<SubDetailsModalProps> = ({
 
   if (!sub) return null;
 
-  const runAction = async (fn: () => Promise<Subscription>) => {
+  const runAction = async (fn: () => Promise<Subscription>, toastTitle?: string) => {
     setBusy(true);
     setErr(null);
     try {
       const res = await fn();
       onUpdated(res);
+      window.dispatchEvent(new Event('fs:notifications-changed'));
+      if (toastTitle) {
+        pushToast({
+          tone: 'info',
+          title: toastTitle,
+          description: `${res.subscription_name} updated (${res.status}).`,
+        });
+      }
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Action failed.');
     } finally {
@@ -878,8 +922,9 @@ export const SubscriptionDetailsModal: React.FC<SubDetailsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-      <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-xl relative max-h-[92vh] overflow-y-auto text-xs space-y-5">
+    <>
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+        <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-xl relative max-h-[92vh] overflow-y-auto text-xs space-y-5">
         <button
           type="button"
           aria-label="Close modal"
@@ -958,7 +1003,7 @@ export const SubscriptionDetailsModal: React.FC<SubDetailsModalProps> = ({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => runAction(() => subscriptionsApi.cancelSubscription(sub.id))}
+                onClick={() => setConfirmSubAction('cancel')}
                 className="px-3 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-lg font-medium inline-flex items-center space-x-1"
               >
                 <XCircle className="w-3.5 h-3.5" />
@@ -977,7 +1022,7 @@ export const SubscriptionDetailsModal: React.FC<SubDetailsModalProps> = ({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => runAction(() => subscriptionsApi.archiveSubscription(sub.id))}
+                  onClick={() => setConfirmSubAction('archive')}
                   className="px-3 py-1.5 bg-gray-50 hover:bg-gray-100 text-gray-600 border border-gray-200 rounded-lg font-medium inline-flex items-center space-x-1"
                 >
                   <Archive className="w-3.5 h-3.5" />
@@ -1165,7 +1210,41 @@ export const SubscriptionDetailsModal: React.FC<SubDetailsModalProps> = ({
             </div>
           )}
         </div>
+        </div>
       </div>
-    </div>
+
+      <ConfirmDialog
+        open={confirmSubAction !== null}
+        title={
+          confirmSubAction === 'cancel'
+            ? `Cancel "${sub.subscription_name}"?`
+            : `Archive "${sub.subscription_name}"?`
+        }
+        description={
+          confirmSubAction === 'cancel'
+            ? 'Pending renewal reminders for this subscription will stop. Past payment history stays intact.'
+            : 'Archived subscriptions are moved out of your active tracking list, while past ledger records remain intact.'
+        }
+        confirmLabel={confirmSubAction === 'cancel' ? 'Confirm Cancel' : 'Archive Subscription'}
+        tone={confirmSubAction === 'cancel' ? 'danger' : 'warning'}
+        loading={busy}
+        onCancel={() => setConfirmSubAction(null)}
+        onConfirm={() => {
+          const action = confirmSubAction;
+          setConfirmSubAction(null);
+          if (action === 'cancel') {
+            void runAction(
+              () => subscriptionsApi.cancelSubscription(sub.id),
+              `Cancelled Subscription: ${sub.subscription_name}`
+            );
+          } else if (action === 'archive') {
+            void runAction(
+              () => subscriptionsApi.archiveSubscription(sub.id),
+              `Archived Subscription: ${sub.subscription_name}`
+            );
+          }
+        }}
+      />
+    </>
   );
 };

@@ -16,13 +16,17 @@ import {
 import { financeApi } from '../../services/financeApi';
 import { FinancialAccount, AccountType } from '../../types/finance';
 import { formatINR } from '../../lib/formatters';
+import { useToast } from '../../components/ui/ToastProvider';
+import { ConfirmDialog } from '../../components/ui/Primitives';
 
 interface AccountsPageProps {
   onNavigate: (view: string) => void;
 }
 
 export const AccountsPage: React.FC<AccountsPageProps> = ({ onNavigate }) => {
+  const { pushToast } = useToast();
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
+  const [confirmArchiveAcc, setConfirmArchiveAcc] = useState<FinancialAccount | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -112,6 +116,12 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({ onNavigate }) => {
       setSuccessMessage(
         `Account "${created.name}" created with balance ${formatINR(created.current_balance)}.`
       );
+      pushToast({
+        tone: 'success',
+        title: `Account Added: ${created.name}`,
+        description: `Balance ${formatINR(created.current_balance)}.`,
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to create financial account.';
       setFormError(msg);
@@ -180,21 +190,42 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({ onNavigate }) => {
   const handleToggleArchive = async (acc: FinancialAccount) => {
     setError(null);
     setSuccessMessage(null);
+    if (acc.status === 'active') {
+      setConfirmArchiveAcc(acc);
+      return;
+    }
     try {
-      if (acc.status === 'active') {
-        if (confirm(`Archive account "${acc.name}"? Transactions will be preserved.`)) {
-          await financeApi.archiveAccount(acc.id);
-          await fetchAccounts();
-          setSuccessMessage(`Account "${acc.name}" archived. Historical ledger records remain intact.`);
-        }
-      } else {
-        await financeApi.restoreAccount(acc.id);
-        await fetchAccounts();
-        setSuccessMessage(`Account "${acc.name}" restored to active status.`);
-      }
+      await financeApi.restoreAccount(acc.id);
+      await fetchAccounts();
+      setSuccessMessage(`Account "${acc.name}" restored to active status.`);
+      pushToast({ tone: 'success', title: `Restored Account: ${acc.name}` });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Action failed.';
       setError(msg);
+    }
+  };
+
+  const confirmArchiveAction = async () => {
+    if (!confirmArchiveAcc) return;
+    const acc = confirmArchiveAcc;
+    setFormSubmitting(true);
+    try {
+      await financeApi.archiveAccount(acc.id);
+      setConfirmArchiveAcc(null);
+      await fetchAccounts();
+      setSuccessMessage(`Account "${acc.name}" archived. Historical ledger records remain intact.`);
+      pushToast({
+        tone: 'info',
+        title: `Archived Account: ${acc.name}`,
+        description: 'Historical ledger records remain intact.',
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to archive account.';
+      setError(msg);
+    } finally {
+      setFormSubmitting(false);
     }
   };
 
@@ -751,6 +782,17 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({ onNavigate }) => {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmArchiveAcc)}
+        title={`Archive "${confirmArchiveAcc?.name ?? ''}"?`}
+        description="Archived accounts are hidden from active balances, while all historical ledger transactions remain intact."
+        confirmLabel="Archive Account"
+        tone="warning"
+        loading={formSubmitting}
+        onCancel={() => setConfirmArchiveAcc(null)}
+        onConfirm={confirmArchiveAction}
+      />
     </div>
   );
 };

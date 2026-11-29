@@ -30,6 +30,57 @@ from app.services.assistant.voice_service import (
 )
 from app.services.web_research.registry import ALLOWED_PROVIDERS, list_provider_statuses
 
+import re as _re
+
+_FILLER_PREFIX_RE = _re.compile(
+    r"^(?:hey+|hi+|hello+|okay+|ok|please|pls|can you|could you|would you|tell me|show me|"
+    r"i want to|i need to|let me know|check|give me|what is my|what are my|how much am i paying for|"
+    r"how much is my|how do i|can i)\s+",
+    _re.I,
+)
+
+
+def generate_conversation_topic(text: str) -> str:
+    """Derive a concise Claude-style topic title from the user's opening prompt."""
+    cleaned = _re.sub(r"\s+", " ", (text or "").strip())
+    low = cleaned.lower().strip(" ?!.")
+    if not cleaned:
+        return "New Financial Chat"
+    if _re.fullmatch(r"(?:hi+|hello+|hey+|namaste|who are you|what can you do|help(?: me)?)", low):
+        return "Assistant Overview"
+    if any(k in low for k in ("ott", "netflix", "spotify", "hotstar", "sonyliv", "subscription")):
+        return "OTT Subscription Spending" if any(q in low for q in ("how much", "total", "spending", "cost")) else "Subscription Tracking"
+    if any(k in low for k in ("goal", "emergency fund", "saving target", "trip")):
+        return "Savings Goals Review"
+    if "budget" in low:
+        return "Monthly Budget Review"
+    if any(k in low for k in ("emi", "loan", "mortgage", "interest")):
+        return "Loans & EMI Planning"
+    if any(k in low for k in ("bill", "electricity", "bescom", "broadband", "utility", "water bill")):
+        return "Bills & Utilities"
+    if any(k in low for k in ("forecast", "cash flow", "cashflow", "end of this month", "prediction")):
+        return "Cash Flow Forecast"
+    if any(k in low for k in ("invoice", "receipt", "ocr", "document", "pdf")):
+        return "Document & OCR Analysis"
+    if any(k in low for k in ("balance", "net worth", "assets", "bank account")):
+        return "Account Balances Overview"
+    if any(k in low for k in ("afford", "buy ", "purchase", "macbook", "laptop", "tv", "phone")):
+        item_m = _re.search(r"\b(?:buy|purchase|afford(?:\s+a|\s+an)?)\s+(?:a|an|new)?\s*([a-z0-9\s]{3,24})", low)
+        if item_m:
+            subj = " ".join(w.capitalize() for w in item_m.group(1).strip().split()[:3])
+            return f"{subj} Affordability"
+        return "Affordability Analysis"
+    if any(k in low for k in ("tax", "section 80", "regime", "rbi", "sebi", "ppf", "nps")):
+        return "Tax & Finance Research"
+
+    stripped = _FILLER_PREFIX_RE.sub("", cleaned)
+    stripped = _FILLER_PREFIX_RE.sub("", stripped).strip(" ?!.,:;\"'")
+    words = [w for w in stripped.split() if w]
+    if not words:
+        words = cleaned.split()
+    topic = " ".join(w if w.isupper() and len(w) <= 5 else w.capitalize() for w in words[:5])
+    return (topic[:42].rstrip(" ,:-") or "Financial Discussion")
+
 
 class AssistantService:
     """Service layer managing Phase 10 conversations, messages, RAG lifecycle, preferences & voice drafts."""
@@ -174,8 +225,8 @@ class AssistantService:
             status="completed",
         )
         db.add(user_msg)
-        if conv.title == "New Financial Chat":
-            conv.title = req.content.strip()[:60]
+        if conv.title == "New Financial Chat" or conv.title.strip() == req.content.strip()[:80]:
+            conv.title = generate_conversation_topic(req.content)
         self.repo.touch_conversation(db, conv)
         db.commit()
 
@@ -199,6 +250,7 @@ class AssistantService:
             web_provider=selected_provider,
             include_personal_context=req.include_personal_context,
             auto_execute=auto_execute,
+            workspace_context=req.workspace_context,
         )
 
         assistant_msg = AiMessage(

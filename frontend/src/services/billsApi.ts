@@ -221,4 +221,7 @@ export const billsApi = {
 
   markAllNotificationsRead: (): Promise<{ marked_read: number }> =>
     billsRequest('/api/v1/notifications/read-all', { method: 'POST' }),
+
+  clearNotifications: (): Promise<{ deleted: number }> =>
+    billsRequest('/api/v1/notifications', { method: 'DELETE' }),
 };

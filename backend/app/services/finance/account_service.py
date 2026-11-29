@@ -6,8 +6,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.bills import Notification
 from app.models.finance import FinancialAccount, LedgerJournal
 from app.models.user import User
+from app.repositories.bills.bill_repository import BillRepository
 from app.repositories.finance.account_repository import AccountRepository
 from app.schemas.finance.account import (
     AccountCreateRequest,
@@ -80,6 +82,20 @@ class AccountService:
                 )
 
             if commit:
+                if source == "manual":
+                    BillRepository().create_notification(
+                        db,
+                        Notification(
+                            user_id=user.id,
+                            title=f"Account Added: {account.name}",
+                            message=(
+                                f"Added {account.account_type.replace('_', ' ')} account "
+                                f"'{account.name}' with balance ₹{account.opening_balance:,.2f}."
+                            ),
+                            notification_type="account_created",
+                            dedupe_key=f"acc:{account.id}",
+                        ),
+                    )
                 db.commit()
             db.refresh(account)
             return AccountResponse.model_validate(account)

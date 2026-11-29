@@ -102,6 +102,8 @@ class TransactionRepository:
             order_clause = [FinancialTransaction.amount.asc()]
         elif sort_by == "amount_desc":
             order_clause = [FinancialTransaction.amount.desc()]
+        elif sort_by == "created_desc":
+            order_clause = [FinancialTransaction.created_at.desc()]
         else:  # default date_desc
             order_clause = [
                 FinancialTransaction.transaction_date.desc(),

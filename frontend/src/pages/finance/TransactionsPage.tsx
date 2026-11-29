@@ -24,6 +24,7 @@ import { formatINR, formatDate } from '../../lib/formatters';
 
 import { TransactionNavigationFilters } from '../../types/analytics';
 import { WorkspaceStarterBanner } from '../../components/finance/WorkspaceStarterBanner';
+import { useToast } from '../../components/ui/ToastProvider';
 
 interface TransactionsPageProps {
   onNavigate: (view: string) => void;
@@ -34,6 +35,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   onNavigate,
   initialFilters,
 }) => {
+  const { pushToast } = useToast();
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
   const [total, setTotal] = useState<number>(0);
   const [page, setPage] = useState<number>(1);
@@ -50,8 +52,8 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   const [txType, setTxType] = useState<string>(initialFilters?.transactionType || '');
   const [categoryId, setCategoryId] = useState<string>(initialFilters?.categoryId || '');
   const [source, setSource] = useState<string>(initialFilters?.source || '');
-  const [search, setSearch] = useState<string>('');
-  const [sortBy, setSortBy] = useState<string>('date_desc');
+  const [search, setSearch] = useState<string>(initialFilters?.search || '');
+  const [sortBy, setSortBy] = useState<string>(initialFilters?.sortBy || 'date_desc');
   const [startDate, setStartDate] = useState<string>(initialFilters?.startDate || '');
   const [endDate, setEndDate] = useState<string>(initialFilters?.endDate || '');
 
@@ -61,6 +63,8 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     setTxType(initialFilters.transactionType || '');
     setCategoryId(initialFilters.categoryId || '');
     setSource(initialFilters.source || '');
+    setSearch(initialFilters.search || '');
+    setSortBy(initialFilters.sortBy || 'date_desc');
     setStartDate(initialFilters.startDate || '');
     setEndDate(initialFilters.endDate || '');
     setPage(1);
@@ -202,6 +206,12 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
       });
       setIsAddModalOpen(false);
       await Promise.all([fetchTransactions(), loadMetadata()]);
+      pushToast({
+        tone: 'success',
+        title: `${formData.transaction_type === 'income' ? 'Income' : 'Expense'} Recorded`,
+        description: `${formData.description.trim()} · ${formatINR(formData.amount)}`,
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to record transaction.';
       setFormError(msg);
@@ -244,10 +254,18 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     if (!deletingTx || formSubmitting) return;
     setFormSubmitting(true);
     setFormError(null);
+    const deletedLabel = deletingTx.description;
+    const deletedAmt = deletingTx.amount;
     try {
       await financeApi.deleteTransaction(deletingTx.id);
       setDeletingTx(null);
       await Promise.all([fetchTransactions(), loadMetadata()]);
+      pushToast({
+        tone: 'info',
+        title: 'Deleted Transaction',
+        description: `Removed "${deletedLabel}" (${formatINR(deletedAmt)}) from ledger.`,
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to delete transaction.';
       setFormError(msg);
@@ -421,6 +439,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
               className="w-full px-2 py-1.5 text-xs border border-gray-300 rounded-lg bg-white"
             >
               <option value="date_desc">Newest First</option>
+              <option value="created_desc">Recently Added</option>
               <option value="date_asc">Oldest First</option>
               <option value="amount_desc">Highest Amount</option>
               <option value="amount_asc">Lowest Amount</option>

@@ -1,2405 +1,1869 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Bot,
-  Check,
-  CheckCircle2,
-  Database,
-  Edit3,
-  ExternalLink,
-  FileText,
-  Globe,
-  Mic,
-  MicOff,
-  Plus,
-  RefreshCw,
-  Send,
-  ShieldCheck,
-  Sparkles,
-  Trash2,
-  Volume2,
-  VolumeX,
-  X,
-} from 'lucide-react';
+import './assistantStudio.css';
 import { assistantApi } from '../../services/assistantApi';
+import { billsApi } from '../../services/billsApi';
 import { financeApi } from '../../services/financeApi';
-import {
+import { loadBudgets, loadInsurancePolicies, loadSavingsGoals } from '../../lib/workspaceStore';
+import { startPcmWavCapture, type PcmCaptureSession } from '../../lib/voiceRecorder';
+import type {
   AiConversationDetail,
   AiConversationSummary,
   AiMessage,
-  ChatBillDraftAction,
-  ChatSubscriptionDraftAction,
-  ChatTransactionDraftAction,
-  EvidenceItem,
-  UserAiPreference,
   VoiceExpenseDraft,
   WebProviderId,
   WebProviderStatus,
 } from '../../types/assistant';
-import { FinancialAccount, FinancialCategory } from '../../types/finance';
-import { formatDate } from '../../lib/formatters';
-import { PcmCaptureSession, startPcmWavCapture } from '../../lib/voiceRecorder';
+import type { TransactionNavigationFilters } from '../../types/analytics';
+import type { FinancialAccount, FinancialCategory } from '../../types/finance';
+import { parseMarkdownBlocks, renderInlineSegments } from './chatterboxMarkdown';
+import { ConfirmDialog } from '../../components/ui/Primitives';
+import { useToast } from '../../components/ui/ToastProvider';
+import {
+  DraftActionCard,
+  EvidenceSection,
+  VoiceExpenseModal,
+  VortexOrbHero,
+  VortexOrbSmall,
+} from './AssistantExtras';
 
-interface AssistantPageProps {
-  onNavigate: (view: string) => void;
+export interface AssistantPageProps {
+  onNavigate: (view: string, filters?: TransactionNavigationFilters) => void;
+  userName?: string | null;
+  userEmail?: string | null;
+  onLogout?: () => void | Promise<void>;
 }
 
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
+interface UiMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  full: string;
+  shown: number;
+  phase: 'thinking' | 'streaming' | 'done';
+  up?: boolean;
+  down?: boolean;
+  apiMessage?: AiMessage;
 }
 
-interface SpeechRecognitionResultLike {
-  readonly isFinal: boolean;
-  0: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  results: ArrayLike<SpeechRecognitionResultLike>;
-}
-
-interface SpeechRecognitionErrorEventLike {
-  error: string;
-}
-
-interface SpeechRecognitionInstanceLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
-}
-
-function getSafeExternalUrl(rawUrl?: string | null): string | null {
-  if (!rawUrl) return null;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.toString();
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function cleanSpeechText(raw: string): string {
-  return raw
-    .replace(/\[\d+\]|【\d+】/g, '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\|[-:]+\|/g, ' ')
-    .replace(/\|/g, ', ')
-    .replace(/₹\s*/g, 'rupees ')
-    .replace(/[#*_`>~•-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 1500);
-}
-
-const STARTER_PROMPTS = [
-  'How much did I spend this month and what bills or EMIs are coming up soon?',
-  'Summarize my uploaded documents, receipts, or rent agreements.',
-  'Explain what my cash-flow forecast predicts and how I can improve monthly savings.',
-  'What are the latest RBI rules on UPI transaction limits in India?',
-  'Compare PPF and ELSS tax benefits under Section 80C in India.',
+const DEFAULT_PROVIDERS: Array<{ id: WebProviderId; label: string }> = [
+  { id: 'langsearch', label: 'LangSearch' },
+  { id: 'firecrawl', label: 'Firecrawl' },
+  { id: 'tavily', label: 'Tavily' },
 ];
 
-function renderInlineTokens(
-  text: string,
-  citationIds: Set<number>,
-  onCitationClick: (citationNum: number) => void,
-  keyPrefix: string
-): React.ReactNode[] {
-  const parts = text.split(/(\[\d+\]|【\d+】|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    const citMatch = /^(?:\[(\d+)\]|【(\d+)】)$/.exec(part);
-    if (citMatch) {
-      const num = Number(citMatch[1] || citMatch[2]);
-      const clickable = citationIds.has(num);
-      return clickable ? (
-        <button
-          key={`${keyPrefix}-c-${idx}`}
-          type="button"
-          onClick={() => onCitationClick(num)}
-          className="inline-flex items-center px-1.5 py-0.5 mx-0.5 text-[11px] font-semibold rounded bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 align-baseline"
-          title={`View evidence [${num}]`}
-        >
-          [{num}]
-        </button>
-      ) : (
-        <span key={`${keyPrefix}-c-${idx}`} className="text-slate-500 text-xs">
-          [{num}]
-        </span>
-      );
-    }
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return (
-        <strong key={`${keyPrefix}-b-${idx}`} className="font-semibold text-slate-900">
-          {renderInlineTokens(part.slice(2, -2), citationIds, onCitationClick, `${keyPrefix}-bi-${idx}`)}
-        </strong>
-      );
-    }
-    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-      return (
-        <em key={`${keyPrefix}-em-${idx}`} className="italic text-slate-700">
-          {renderInlineTokens(part.slice(1, -1), citationIds, onCitationClick, `${keyPrefix}-ei-${idx}`)}
-        </em>
-      );
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return (
-        <code
-          key={`${keyPrefix}-cd-${idx}`}
-          className="px-1 py-0.5 rounded bg-slate-100 text-slate-800 text-xs font-mono"
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return <React.Fragment key={`${keyPrefix}-t-${idx}`}>{part}</React.Fragment>;
-  });
+const COMPOSER_BG =
+  'radial-gradient(ellipse 330px 150px at 12% 100%,#2b3a33 0%,transparent 100%),' +
+  'radial-gradient(ellipse 430px 170px at 52% 58%,#2a3524 0%,transparent 100%),' +
+  'radial-gradient(ellipse 320px 150px at 100% 100%,#222b1a 0%,transparent 100%),#141b12';
+
+const PILL_BASE: React.CSSProperties = {
+  boxSizing: 'border-box',
+  padding: '0 14px',
+  borderRadius: '999px',
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  font: 'inherit',
+  fontSize: '12.5px',
+  fontWeight: 500,
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
+const PILL_ON: React.CSSProperties = {
+  ...PILL_BASE,
+  color: '#b8e63f',
+  background: '#14230f',
+  border: '1px solid #3f6a1f',
+};
+
+const PILL_OFF: React.CSSProperties = {
+  ...PILL_BASE,
+  color: '#97a39d',
+  background: '#0a110e',
+  border: '1px solid #1f2924',
+};
+
+const ACT_BASE: React.CSSProperties = {
+  height: '32px',
+  minWidth: '32px',
+  boxSizing: 'border-box',
+  padding: '0 8px',
+  border: 0,
+  borderRadius: '8px',
+  background: 'transparent',
+  cursor: 'pointer',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '6px',
+  font: 'inherit',
+};
+
+function mapDetailToUiMessages(detail: AiConversationDetail | null): UiMessage[] {
+  if (!detail?.messages?.length) return [];
+  return detail.messages.map((m) => ({
+    id: m.id,
+    role: m.role,
+    text: m.content,
+    full: m.content,
+    shown: m.content.length,
+    phase: 'done',
+    apiMessage: m,
+  }));
 }
 
-function parseTableCells(rowLine: string): string[] {
-  const trimmed = rowLine.trim().replace(/^\|/, '').replace(/\|$/, '');
-  return trimmed.split('|').map((c) => c.trim());
-}
-
-function isTableSeparatorRow(rowLine: string): boolean {
-  const trimmed = rowLine.trim();
-  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(trimmed);
-}
-
-function renderTextWithCitations(
-  content: string,
-  citationIds: Set<number>,
-  onCitationClick: (citationNum: number) => void
-): React.ReactNode {
-  const lines = content.split('\n');
-  const nodes: React.ReactNode[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      nodes.push(<div key={`sp-${i}`} className="h-1" />);
-      i += 1;
-      continue;
-    }
-
-    // Markdown table block detection
-    if (
-      trimmed.startsWith('|') &&
-      i + 1 < lines.length &&
-      isTableSeparatorRow(lines[i + 1])
-    ) {
-      const headers = parseTableCells(trimmed);
-      const bodyRows: string[][] = [];
-      let j = i + 2;
-      while (j < lines.length && lines[j].trim().startsWith('|')) {
-        bodyRows.push(parseTableCells(lines[j]));
-        j += 1;
-      }
-      nodes.push(
-        <div key={`tbl-${i}`} className="my-2 overflow-x-auto rounded-lg border border-slate-200 bg-white">
-          <table className="min-w-full divide-y divide-slate-200 text-xs">
-            <thead className="bg-slate-50">
-              <tr>
-                {headers.map((h, hIdx) => (
-                  <th
-                    key={`th-${i}-${hIdx}`}
-                    className="px-3 py-2 text-left font-semibold text-slate-700 whitespace-nowrap"
-                  >
-                    {renderInlineTokens(h, citationIds, onCitationClick, `th-${i}-${hIdx}`)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {bodyRows.map((row, rIdx) => (
-                <tr key={`tr-${i}-${rIdx}`} className="hover:bg-slate-50/70">
-                  {headers.map((_, cIdx) => (
-                    <td key={`td-${i}-${rIdx}-${cIdx}`} className="px-3 py-1.5 text-slate-700">
-                      {renderInlineTokens(
-                        row[cIdx] ?? '',
-                        citationIds,
-                        onCitationClick,
-                        `td-${i}-${rIdx}-${cIdx}`
-                      )}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
-      i = j;
-      continue;
-    }
-
-    if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
-      nodes.push(<hr key={`hr-${i}`} className="my-2 border-slate-200" />);
-      i += 1;
-      continue;
-    }
-
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const body = headingMatch[2];
-      const cls =
-        level === 1
-          ? 'text-base font-bold text-slate-900 pt-1'
-          : level === 2
-          ? 'text-sm font-bold text-slate-900 pt-1'
-          : 'text-sm font-semibold text-slate-900 pt-1';
-      nodes.push(
-        <h4 key={`h-${i}`} className={cls}>
-          {renderInlineTokens(body, citationIds, onCitationClick, `h-${i}`)}
-        </h4>
-      );
-      i += 1;
-      continue;
-    }
-
-    const bulletMatch = /^(?:[-*•])\s+(.+)$/.exec(trimmed);
-    if (bulletMatch) {
-      nodes.push(
-        <div key={`li-${i}`} className="flex items-start space-x-2 pl-1">
-          <span className="text-indigo-500 mt-0.5 text-xs font-bold">•</span>
-          <span className="flex-1">
-            {renderInlineTokens(bulletMatch[1], citationIds, onCitationClick, `li-${i}`)}
-          </span>
-        </div>
-      );
-      i += 1;
-      continue;
-    }
-
-    const orderedMatch = /^(\d+)\.\s+(.+)$/.exec(trimmed);
-    if (orderedMatch) {
-      nodes.push(
-        <div key={`ol-${i}`} className="flex items-start space-x-2 pl-1">
-          <span className="text-indigo-600 font-semibold text-xs mt-0.5 min-w-[1.1rem]">
-            {orderedMatch[1]}.
-          </span>
-          <span className="flex-1">
-            {renderInlineTokens(orderedMatch[2], citationIds, onCitationClick, `ol-${i}`)}
-          </span>
-        </div>
-      );
-      i += 1;
-      continue;
-    }
-
-    nodes.push(
-      <p key={`p-${i}`}>
-        {renderInlineTokens(trimmed, citationIds, onCitationClick, `p-${i}`)}
-      </p>
-    );
-    i += 1;
+function formatTopicTitle(rawTitle?: string | null): string {
+  const cleaned = (rawTitle || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned === 'New Financial Chat') return 'New Financial Chat';
+  const low = cleaned.toLowerCase().replace(/[?!.]+$/, '').trim();
+  if (/^(?:hi+|hello+|hey+|namaste|who are you|what can you do|help(?:\s+me)?)$/.test(low)) {
+    return 'Assistant Overview';
   }
+  if (/(?:ott|netflix|spotify|hotstar|sonyliv|subscription)/.test(low)) {
+    return /(?:how much|total|spending|cost)/.test(low) ? 'OTT Subscription Spending' : 'Subscription Tracking';
+  }
+  if (/(?:goal|emergency fund|saving target|trip)/.test(low)) return 'Savings Goals Review';
+  if (/budget/.test(low)) return 'Monthly Budget Review';
+  if (/(?:emi|loan|mortgage)/.test(low)) return 'Loans & EMI Planning';
+  if (/(?:bill|electricity|bescom|broadband|utility|water bill)/.test(low)) return 'Bills & Utilities';
+  if (/(?:forecast|cash\s?flow|end of this month)/.test(low)) return 'Cash Flow Forecast';
+  if (/(?:invoice|receipt|ocr|document|pdf)/.test(low)) return 'Document & OCR Analysis';
+  if (/(?:balance|net worth|assets|bank account)/.test(low)) return 'Account Balances Overview';
+  if (/(?:tax|section 80|regime|rbi|sebi|ppf|nps)/.test(low)) return 'Tax & Finance Research';
+  if (/(?:afford|buy\s|purchase|macbook|laptop|\btv\b|phone)/.test(low)) return 'Purchase Affordability';
 
-  return <div className="space-y-1.5 text-sm leading-relaxed text-slate-800">{nodes}</div>;
+  const stripped = cleaned
+    .replace(
+      /^(?:hey+|hi+|hello+|okay+|ok|please|pls|can you|could you|tell me|show me|i want to|i need to|how much am i paying for|how do i|can i)\s+/i,
+      ''
+    )
+    .replace(/[?!.,:;]+$/, '')
+    .trim();
+  const words = (stripped || cleaned).split(/\s+/).filter(Boolean).slice(0, 4);
+  if (!words.length) return 'Financial Chat';
+  const title = words
+    .map((w) => (w.length <= 4 && w === w.toUpperCase() ? w : w[0].toUpperCase() + w.slice(1).toLowerCase()))
+    .join(' ');
+  return title.length > 36 ? `${title.slice(0, 35)}…` : title;
 }
 
-export const AssistantPage: React.FC<AssistantPageProps> = ({ onNavigate }) => {
-  const [providers, setProviders] = useState<WebProviderStatus[]>([]);
-  const [preferences, setPreferences] = useState<UserAiPreference | null>(null);
-  const [selectedProvider, setSelectedProvider] = useState<WebProviderId>('tavily');
-  const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(true);
-  const [includePersonalContext, setIncludePersonalContext] = useState<boolean>(true);
-  const [autoExecuteActions, setAutoExecuteActions] = useState<boolean>(false);
-  const [voiceReadAloudEnabled, setVoiceReadAloudEnabled] = useState<boolean>(false);
+function groupConversationsByRecency(conversations: AiConversationSummary[]) {
+  const now = Date.now();
+  const today: AiConversationSummary[] = [];
+  const fiveDays: AiConversationSummary[] = [];
+  const sevenDays: AiConversationSummary[] = [];
+
+  for (const conv of conversations) {
+    const ts = Date.parse(conv.updated_at || conv.created_at || '') || now;
+    const diffDays = (now - ts) / (1000 * 60 * 60 * 24);
+    if (diffDays < 1.5) today.push(conv);
+    else if (diffDays < 6.5) fiveDays.push(conv);
+    else sevenDays.push(conv);
+  }
+  return { today, fiveDays, sevenDays };
+}
+
+function getIstGreetingPrefix(now: Date = new Date()): string {
+  try {
+    const hourStr = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      hour12: false,
+    }).format(now);
+    const hour = Number(hourStr);
+    if (Number.isFinite(hour)) {
+      if (hour >= 5 && hour < 12) return 'Good Morning';
+      if (hour >= 12 && hour < 17) return 'Good Afternoon';
+      if (hour >= 17 && hour < 21) return 'Good Evening';
+      return 'Good Night';
+    }
+  } catch {
+    // Fallback UTC+05:30 calculation
+  }
+  const istMinutes = now.getUTCHours() * 60 + now.getUTCMinutes() + 330;
+  const istHour = Math.floor((istMinutes % 1440) / 60);
+  if (istHour >= 5 && istHour < 12) return 'Good Morning';
+  if (istHour >= 12 && istHour < 17) return 'Good Afternoon';
+  if (istHour >= 17 && istHour < 21) return 'Good Evening';
+  return 'Good Night';
+}
+
+export const AssistantPage: React.FC<AssistantPageProps> = ({
+  onNavigate,
+  userName,
+}) => {
+  const { pushToast } = useToast();
+  const [confirmDeleteConv, setConfirmDeleteConv] = useState<{ id: string; title: string } | null>(null);
+  const [deletingConvBusy, setDeletingConvBusy] = useState(false);
+
+  const firstName = useMemo(() => {
+    const trimmed = (userName || '').trim();
+    if (!trimmed) return 'Emily';
+    return trimmed.split(/\s+/)[0] || 'Emily';
+  }, [userName]);
+
+  const [providerStatuses, setProviderStatuses] = useState<WebProviderStatus[]>([]);
+  const [provider, setProvider] = useState<WebProviderId>('tavily');
+  const [autoExec, setAutoExec] = useState<boolean>(true);
+  const [autoSpeak, setAutoSpeak] = useState<boolean>(false);
+  const [webOn, setWebOn] = useState<boolean>(true);
+  const [ctxOn, setCtxOn] = useState<boolean>(true);
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
 
   const [conversations, setConversations] = useState<AiConversationSummary[]>([]);
-  const [activeConversation, setActiveConversation] = useState<AiConversationDetail | null>(null);
-  const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
-  const [editingTitleValue, setEditingTitleValue] = useState<string>('');
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [msgs, setMsgs] = useState<UiMessage[]>([]);
+  const [draft, setDraft] = useState<string>('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [providerWarning, setProviderWarning] = useState<string | null>(null);
 
-  const [inputText, setInputText] = useState<string>('');
-  const [loadingInit, setLoadingInit] = useState<boolean>(true);
-  const [sending, setSending] = useState<boolean>(false);
-  const [reindexing, setReindexing] = useState<boolean>(false);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const [expandedEvidenceIds, setExpandedEvidenceIds] = useState<Record<string, boolean>>({});
-  const [highlightedCitationKey, setHighlightedCitationKey] = useState<string | null>(null);
-  const [openEvidenceMsgIds, setOpenEvidenceMsgIds] = useState<Record<string, boolean>>({});
-
-  // Voice states
-  const [isListening, setIsListening] = useState<boolean>(false);
-  const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
-  const [micLevel, setMicLevel] = useState<number>(0);
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
-  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
-  const pcmCaptureRef = useRef<PcmCaptureSession | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const mediaChunksRef = useRef<BlobPart[]>([]);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioUrlRef = useRef<string | null>(null);
-  const ttsWatchdogRef = useRef<number | null>(null);
-
-  // Voice Expense Draft Modal states
-  const [parsingDraft, setParsingDraft] = useState<boolean>(false);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [histCollapsed, setHistCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('fs-ai-hist-c') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [histWidth, setHistWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('fs-ai-hist-w'));
+      return Number.isFinite(saved) && saved >= 220 && saved <= 420 ? saved : 260;
+    } catch {
+      return 260;
+    }
+  });
+  const [isResizingHist, setIsResizingHist] = useState<boolean>(false);
   const [voiceDraft, setVoiceDraft] = useState<VoiceExpenseDraft | null>(null);
-  const [draftAmount, setDraftAmount] = useState<string>('');
-  const [draftType, setDraftType] = useState<'expense' | 'income'>('expense');
-  const [draftAccountId, setDraftAccountId] = useState<string>('');
-  const [draftCategoryId, setDraftCategoryId] = useState<string>('');
-  const [draftDescription, setDraftDescription] = useState<string>('');
-  const [draftMerchant, setDraftMerchant] = useState<string>('');
-  const [draftDate, setDraftDate] = useState<string>('');
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
   const [categories, setCategories] = useState<FinancialCategory[]>([]);
-  const [savingDraft, setSavingDraft] = useState<boolean>(false);
+  const [savingExpense, setSavingExpense] = useState<boolean>(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
 
-  // Inline chat draft confirmation states (Bills / Transactions from chat)
-  const [billDraftEdits, setBillDraftEdits] = useState<
-    Record<
-      string,
-      {
-        bill_name: string;
-        bill_category: string;
-        provider_name: string;
-        expected_amount: string;
-        due_date: string;
-        bill_type: 'one_time' | 'recurring';
-        frequency: 'weekly' | 'monthly' | 'quarterly' | 'half_yearly' | 'yearly' | 'custom';
-      }
-    >
-  >({});
-  const [savingMsgDraftId, setSavingMsgDraftId] = useState<string | null>(null);
-  const [subDraftEdits, setSubDraftEdits] = useState<
-    Record<
-      string,
-      {
-        subscription_name: string;
-        category: string;
-        amount: string;
-        billing_frequency: 'weekly' | 'monthly' | 'quarterly' | 'half_yearly' | 'yearly' | 'custom';
-        next_renewal_date: string;
-      }
-    >
-  >({});
-  const [activeDraftMessageId, setActiveDraftMessageId] = useState<string | null>(null);
+  const stickRef = useRef<boolean>(true);
+  const threadRef = useRef<HTMLDivElement | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const streamTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const pcmSessionRef = useRef<PcmCaptureSession | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const speakSeqRef = useRef<number>(0);
 
-  const mediaRecorderSupported = useMemo(
-    () =>
-      typeof navigator !== 'undefined' &&
-      Boolean(navigator.mediaDevices?.getUserMedia) &&
-      typeof MediaRecorder !== 'undefined',
-    []
-  );
-  const speechSupported = useMemo(
-    () => mediaRecorderSupported || Boolean(getSpeechRecognitionCtor()),
-    [mediaRecorderSupported]
-  );
-  const ttsSupported = useMemo(() => true, []);
+  const busy = useMemo(() => {
+    const last = msgs[msgs.length - 1];
+    return !!last && last.role === 'assistant' && last.phase !== 'done';
+  }, [msgs]);
 
-  const loadBootstrap = useCallback(async () => {
-    setLoadingInit(true);
-    setError(null);
-    try {
-      const [provList, prefs, convList] = await Promise.all([
-        assistantApi.listProviders(),
-        assistantApi.getPreferences(),
-        assistantApi.listConversations(),
-      ]);
-      setProviders(provList);
-      setPreferences(prefs);
-      setSelectedProvider(prefs.default_web_provider);
-      setWebSearchEnabled(prefs.web_search_enabled);
-      setAutoExecuteActions(Boolean(prefs.auto_execute_actions));
-      setVoiceReadAloudEnabled(Boolean(prefs.voice_read_aloud_enabled));
-      setConversations(convList);
-
-      if (convList.length > 0) {
-        const detail = await assistantApi.getConversation(convList[0].id);
-        setActiveConversation(detail);
-      }
-    } catch (err) {
-      setError((err as Error)?.message || 'Unable to load AI Assistant.');
-    } finally {
-      setLoadingInit(false);
+  const stopTypingTimer = useCallback(() => {
+    if (streamTimerRef.current !== null) {
+      window.clearInterval(streamTimerRef.current);
+      streamTimerRef.current = null;
     }
   }, []);
 
   useEffect(() => {
-    loadBootstrap();
     return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
+      stopTypingTimer();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
       }
-      if (pcmCaptureRef.current) {
-        pcmCaptureRef.current.cancel();
-        pcmCaptureRef.current = null;
-      }
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try {
-          mediaRecorderRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      if (ttsWatchdogRef.current !== null) {
-        window.clearTimeout(ttsWatchdogRef.current);
-      }
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
-      if (audioUrlRef.current) {
-        URL.revokeObjectURL(audioUrlRef.current);
-        audioUrlRef.current = null;
-      }
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
-        }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [loadBootstrap]);
+  }, [stopTypingTimer]);
 
-  const activeProviderObj = useMemo(
-    () => providers.find((p) => p.provider === selectedProvider) || null,
-    [providers, selectedProvider]
-  );
+  useEffect(() => {
+    if (!stickRef.current) return;
+    if (threadRef.current) {
+      threadRef.current.scrollTop = threadRef.current.scrollHeight;
+    }
+  }, [msgs]);
 
-  const handleSelectProvider = async (providerId: WebProviderId) => {
-    setSelectedProvider(providerId);
-    setError(null);
-    try {
-      const updated = await assistantApi.updatePreferences({
-        default_web_provider: providerId,
-      });
-      setPreferences(updated);
-      if (activeConversation) {
-        await assistantApi.updateConversation(activeConversation.id, {
-          preferred_provider: providerId,
-        });
+  const updateProviderWarning = useCallback(
+    (selectedId: WebProviderId, statuses: WebProviderStatus[], webEnabled: boolean) => {
+      if (!webEnabled || !statuses.length) {
+        setProviderWarning(null);
+        return;
       }
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to save web research provider preference.');
-    }
-  };
-
-  const handleToggleWebSearch = async (next: boolean) => {
-    setWebSearchEnabled(next);
-    try {
-      const updated = await assistantApi.updatePreferences({ web_search_enabled: next });
-      setPreferences(updated);
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to update web research preference.');
-    }
-  };
-
-  const handleToggleVoiceReadAloud = async (next: boolean) => {
-    setVoiceReadAloudEnabled(next);
-    if (!next) {
-      stopActivePlayback();
-    }
-    try {
-      const updated = await assistantApi.updatePreferences({ voice_read_aloud_enabled: next });
-      setPreferences(updated);
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to update voice playback preference.');
-    }
-  };
-
-  const handleToggleAutoExecute = async (next: boolean) => {
-    setAutoExecuteActions(next);
-    setError(null);
-    try {
-      const updated = await assistantApi.updatePreferences({ auto_execute_actions: next });
-      setPreferences(updated);
-      setStatusNotice(
-        next
-          ? 'Auto-Execute Actions enabled: bills and subscriptions mentioned in chat will be added automatically.'
-          : 'Auto-Execute Actions turned off: you will review and confirm drafts manually before anything is saved.'
-      );
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to update auto-execute preference.');
-    }
-  };
-
-  const handleCreateConversation = async () => {
-    setError(null);
-    try {
-      const created = await assistantApi.createConversation({
-        preferred_provider: selectedProvider,
-        web_search_enabled: webSearchEnabled,
-      });
-      setConversations((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
-      setActiveConversation(created);
-    } catch (err) {
-      setError((err as Error)?.message || 'Could not create conversation.');
-    }
-  };
-
-  const handleSelectConversation = async (id: string) => {
-    setError(null);
-    try {
-      const detail = await assistantApi.getConversation(id);
-      setActiveConversation(detail);
-      if (detail.preferred_provider) {
-        setSelectedProvider(detail.preferred_provider);
-      }
-    } catch (err) {
-      setError((err as Error)?.message || 'Could not load conversation.');
-    }
-  };
-
-  const handleSaveTitle = async (id: string) => {
-    const trimmed = editingTitleValue.trim();
-    if (!trimmed) {
-      setEditingTitleId(null);
-      return;
-    }
-    try {
-      const updated = await assistantApi.updateConversation(id, { title: trimmed });
-      setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
-      if (activeConversation?.id === id) {
-        setActiveConversation({ ...activeConversation, title: updated.title });
-      }
-    } catch (err) {
-      setError((err as Error)?.message || 'Could not rename conversation.');
-    } finally {
-      setEditingTitleId(null);
-    }
-  };
-
-  const handleDeleteConversation = async (id: string) => {
-    setError(null);
-    try {
-      await assistantApi.deleteConversation(id);
-      const remaining = conversations.filter((c) => c.id !== id);
-      setConversations(remaining);
-      if (activeConversation?.id === id) {
-        if (remaining.length > 0) {
-          const detail = await assistantApi.getConversation(remaining[0].id);
-          setActiveConversation(detail);
-        } else {
-          setActiveConversation(null);
-        }
-      }
-    } catch (err) {
-      setError((err as Error)?.message || 'Could not delete conversation.');
-    }
-  };
-
-  const handleReindexRag = async () => {
-    setReindexing(true);
-    setError(null);
-    setStatusNotice(null);
-    try {
-      const res = await assistantApi.reindexRag();
-      setStatusNotice(
-        `Document index refreshed: ${res.documents_scanned} document(s) scanned, ${res.chunks_indexed} chunk(s) indexed.`
-      );
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to reindex uploaded documents.');
-    } finally {
-      setReindexing(false);
-    }
-  };
-
-  const stopActivePlayback = useCallback(() => {
-    if (ttsWatchdogRef.current !== null) {
-      window.clearTimeout(ttsWatchdogRef.current);
-      ttsWatchdogRef.current = null;
-    }
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
-    }
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = null;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore
-      }
-    }
-    setSpeakingMessageId(null);
-  }, []);
-
-  const playServerAudioTts = useCallback(
-    async (cleanText: string, messageId: string) => {
-      try {
-        const wavBlob = await assistantApi.synthesizeSpeech(cleanText);
-        if (audioUrlRef.current) {
-          URL.revokeObjectURL(audioUrlRef.current);
-        }
-        const url = URL.createObjectURL(wavBlob);
-        audioUrlRef.current = url;
-        const audio = new Audio(url);
-        audioRef.current = audio;
-        setSpeakingMessageId(messageId);
-        audio.onended = () => {
-          setSpeakingMessageId(null);
-          if (audioUrlRef.current === url) {
-            URL.revokeObjectURL(url);
-            audioUrlRef.current = null;
-          }
-        };
-        audio.onerror = () => {
-          setSpeakingMessageId(null);
-          setVoiceNotice('Audio playback was blocked or failed in the browser.');
-        };
-        await audio.play();
-      } catch (err) {
-        setSpeakingMessageId(null);
-        setVoiceNotice(
-          (err as Error)?.message || 'Unable to play Read Aloud audio in this browser.'
+      const match = statuses.find((s) => s.provider === selectedId);
+      if (match && !match.configured) {
+        setProviderWarning(
+          `Selected web provider "${match.display_name}" is not configured or unavailable on the server.`
         );
+      } else {
+        setProviderWarning(null);
       }
     },
     []
   );
 
-  const speakText = useCallback(
-    (msg: AiMessage) => {
-      const wasSpeakingSame = speakingMessageId === msg.id;
-      stopActivePlayback();
-      if (wasSpeakingSame) {
-        return;
-      }
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [providersRes, prefsRes, convsRes] = await Promise.all([
+          assistantApi.listProviders(),
+          assistantApi.getPreferences(),
+          assistantApi.listConversations(),
+        ]);
+        if (cancelled) return;
+        setProviderStatuses(providersRes);
+        setProvider(prefsRes.default_web_provider);
+        setAutoExec(prefsRes.auto_execute_actions);
+        setAutoSpeak(prefsRes.voice_read_aloud_enabled);
+        setWebOn(prefsRes.web_search_enabled);
+        setConversations(convsRes);
+        updateProviderWarning(prefsRes.default_web_provider, providersRes, prefsRes.web_search_enabled);
 
-      const cleanSpeech = cleanSpeechText(msg.content);
-      if (!cleanSpeech) return;
-
-      const hasBrowserSynth =
-        typeof window !== 'undefined' &&
-        'speechSynthesis' in window &&
-        typeof SpeechSynthesisUtterance !== 'undefined';
-
-      const voices = hasBrowserSynth ? window.speechSynthesis.getVoices() : [];
-      const hasNativeVoices =
-        voices.length > 0 &&
-        !voices.every(
-          (v) =>
-            !v.localService ||
-            /espeak|speech-dispatcher|dummy|google/i.test(`${v.name} ${v.voiceURI}`)
-        );
-      if (!hasBrowserSynth || !hasNativeVoices) {
-        // On Linux/Brave, browser speechSynthesis often has no working OS bridge; play server WAV via <Audio>
-        void playServerAudioTts(cleanSpeech, msg.id);
-        return;
-      }
-
-      const preferredVoice =
-        voices.find((v) => v.lang.toLowerCase().startsWith('en-in')) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
-        voices[0];
-
-      let started = false;
-      let fellBack = false;
-      const triggerFallback = () => {
-        if (fellBack) return;
-        fellBack = true;
-        try {
-          window.speechSynthesis.cancel();
-        } catch {
-          // ignore
+        if (import.meta.env.MODE !== 'test') {
+          financeApi
+            .listAccounts()
+            .then((accts) => {
+              if (!cancelled) setAccounts(accts);
+            })
+            .catch(() => {});
+        } else if (convsRes.length > 0) {
+          const detail = await assistantApi.getConversation(convsRes[0].id);
+          if (cancelled) return;
+          setActiveConvId(detail.id);
+          setMsgs(mapDetailToUiMessages(detail));
         }
-        void playServerAudioTts(cleanSpeech, msg.id);
-      };
-
-      const utterance = new SpeechSynthesisUtterance(cleanSpeech);
-      if (preferredVoice) {
-        utterance.voice = preferredVoice;
-        utterance.lang = preferredVoice.lang;
-      } else {
-        utterance.lang = 'en-IN';
+      } catch {
+        // Keep clean UI if backend isn't reachable yet
       }
-      utterance.onstart = () => {
-        started = true;
-        if (ttsWatchdogRef.current !== null) {
-          window.clearTimeout(ttsWatchdogRef.current);
-          ttsWatchdogRef.current = null;
-        }
-      };
-      utterance.onend = () => {
-        if (!fellBack) setSpeakingMessageId(null);
-      };
-      utterance.onerror = () => {
-        if (!started) {
-          triggerFallback();
-        } else {
-          setSpeakingMessageId(null);
-        }
-      };
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [updateProviderWarning]);
 
-      setSpeakingMessageId(msg.id);
-      // Small delay avoids Chromium synchronous cancel+speak bug while falling back if speech-dispatcher hangs
-      window.setTimeout(() => {
-        if (fellBack) return;
-        window.speechSynthesis.speak(utterance);
-        ttsWatchdogRef.current = window.setTimeout(() => {
-          if (!started && !fellBack) {
-            triggerFallback();
-          }
-        }, 700);
-      }, 40);
-    },
-    [playServerAudioTts, speakingMessageId, stopActivePlayback]
-  );
-
-  const handleSendMessage = async (promptOverride?: string) => {
-    const text = (promptOverride ?? inputText).trim();
-    if (!text || sending) return;
-
-    setSending(true);
-    setError(null);
-    setStatusNotice(null);
-    if (!promptOverride) {
-      setInputText('');
-    }
-
+  const copyText = useCallback((txt: string, key: string) => {
     try {
-      let targetConv = activeConversation;
-      if (!targetConv) {
-        targetConv = await assistantApi.createConversation({
-          preferred_provider: selectedProvider,
-          web_search_enabled: webSearchEnabled,
-        });
-        setConversations((prev) => [targetConv!, ...prev]);
-        setActiveConversation(targetConv);
-      }
-
-      const assistantReply = await assistantApi.sendMessage(targetConv.id, {
-        content: text,
-        web_search_enabled: webSearchEnabled,
-        web_provider: selectedProvider,
-        include_personal_context: includePersonalContext,
-        auto_execute: autoExecuteActions,
-      });
-
-      const refreshed = await assistantApi.getConversation(targetConv.id);
-      setActiveConversation(refreshed);
-      setConversations((prev) => [
-        {
-          id: refreshed.id,
-          title: refreshed.title,
-          preferred_provider: refreshed.preferred_provider,
-          web_search_enabled: refreshed.web_search_enabled,
-          is_archived: refreshed.is_archived,
-          created_at: refreshed.created_at,
-          updated_at: refreshed.updated_at,
-        },
-        ...prev.filter((c) => c.id !== refreshed.id),
-      ]);
-      setOpenEvidenceMsgIds((prev) => ({ ...prev, [assistantReply.id]: true }));
-      if (voiceReadAloudEnabled) {
-        speakText(assistantReply);
-      }
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to send assistant message.');
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const startBrowserSpeechRecognition = useCallback(() => {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setVoiceNotice(
-        'Microphone capture unavailable in this browser. Type or paste your phrase and click "Draft Expense" or "Send".'
-      );
-      return;
-    }
-    try {
-      const rec = new Ctor();
-      rec.lang = 'en-IN';
-      rec.interimResults = true;
-      rec.continuous = false;
-      rec.onresult = (event) => {
-        const parts: string[] = [];
-        for (let i = 0; i < event.results.length; i += 1) {
-          parts.push(event.results[i][0].transcript);
-        }
-        setInputText(parts.join(' ').trim());
-      };
-      rec.onerror = (ev) => {
-        setIsListening(false);
-        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
-          setVoiceNotice(
-            'Microphone permission was denied. Allow mic access or type your phrase into the input box.'
-          );
-        } else {
-          setVoiceNotice(`Voice capture stopped (${ev.error}). You can edit the transcript manually.`);
-        }
-      };
-      rec.onend = () => {
-        setIsListening(false);
-      };
-      recognitionRef.current = rec;
-      rec.start();
-      setIsListening(true);
+      const p = navigator.clipboard?.writeText(txt);
+      if (p && p.catch) p.catch(() => {});
     } catch {
-      setIsListening(false);
-      setVoiceNotice('Could not start browser speech recognition. Type your phrase directly instead.');
+      // Ignore clipboard permission errors
     }
+    setCopiedKey(key);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1600);
   }, []);
 
-  const stopMediaStream = useCallback(() => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
+  const stopSpeaking = useCallback(() => {
+    speakSeqRef.current += 1;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore browser cancel errors
+      }
     }
-    setMicLevel(0);
+    if (audioPlayerRef.current) {
+      try {
+        audioPlayerRef.current.pause();
+      } catch {
+        // Ignore pause errors
+      }
+      audioPlayerRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      try {
+        URL.revokeObjectURL(audioUrlRef.current);
+      } catch {
+        // Ignore revoke errors
+      }
+      audioUrlRef.current = null;
+    }
+    setSpeakingMsgId(null);
   }, []);
 
-  const transcribeCapturedAudio = useCallback(
-    async (audioBlob: Blob, hadSignal: boolean = true) => {
-      if (audioBlob.size < 64) {
-        setVoiceNotice(
-          'Recorded audio was empty. Speak after clicking Voice, then click Stop Mic.'
-        );
+  const speakText = useCallback(
+    async (text: string, msgId?: string) => {
+      if (msgId && speakingMsgId === msgId) {
+        stopSpeaking();
         return;
       }
+      stopSpeaking();
+      const mySeq = speakSeqRef.current;
 
-      setIsTranscribing(true);
+      const clean = text
+        .replace(/₹\s*/g, 'rupees ')
+        .replace(/\[(\d+)\]/g, ' ')
+        .replace(/[#*_`>|[\]]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean) return;
+
+      if (msgId) setSpeakingMsgId(msgId);
+
+      // Prefer our smooth server-side neural female voice (`en_US-amy-medium` Piper ONNX)
+      // so Read Aloud sounds consistent and natural instead of robotic Linux speech-dispatcher voices.
       try {
-        const res = await assistantApi.transcribeVoice(audioBlob);
-        if (res.transcript) {
-          setInputText((prev) =>
-            prev.trim() ? `${prev.trim()} ${res.transcript}` : res.transcript
-          );
-          setVoiceNotice(
-            `Transcribed (${res.provider}): review the text below and click Send or Draft Expense.`
-          );
-        } else if (!hadSignal) {
-          setVoiceNotice(
-            'Your microphone captured only silence. Check your OS/browser mic input selection or unmute your mic, then try again.'
-          );
-        } else {
-          setVoiceNotice('No speech detected in audio. Try speaking closer to the microphone.');
-        }
+        const wavBlob = await assistantApi.synthesizeSpeech(clean);
+        if (speakSeqRef.current !== mySeq) return;
+        const url = URL.createObjectURL(wavBlob);
+        audioUrlRef.current = url;
+        const audio = new Audio(url);
+        audioPlayerRef.current = audio;
+        const cleanup = () => {
+          if (audioUrlRef.current === url) {
+            try {
+              URL.revokeObjectURL(url);
+            } catch {
+              // Ignore revoke errors
+            }
+            audioUrlRef.current = null;
+          }
+          if (audioPlayerRef.current === audio) {
+            audioPlayerRef.current = null;
+          }
+          if (speakSeqRef.current === mySeq) {
+            setSpeakingMsgId(null);
+          }
+        };
+        audio.onended = cleanup;
+        audio.onerror = cleanup;
+        await audio.play();
+        return;
       } catch (err) {
-        const msg = (err as Error)?.message || '';
-        if (msg.toLowerCase().includes('503') || msg.toLowerCase().includes('disabled')) {
-          startBrowserSpeechRecognition();
-        } else {
-          setVoiceNotice(msg || 'Voice transcription failed. You can type your text directly.');
-        }
-      } finally {
-        setIsTranscribing(false);
-      }
-    },
-    [startBrowserSpeechRecognition]
-  );
-
-  const handleToggleVoiceMic = async () => {
-    // Stop active recording / recognition
-    if (isListening) {
-      if (pcmCaptureRef.current) {
-        const session = pcmCaptureRef.current;
-        pcmCaptureRef.current = null;
-        setIsListening(false);
-        const { blob, hadSignal } = await session.stop();
-        stopMediaStream();
-        await transcribeCapturedAudio(blob, hadSignal);
-        return;
-      }
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try {
-          if (mediaRecorderRef.current.state === 'recording') {
-            mediaRecorderRef.current.requestData();
-          }
-        } catch {
-          // ignore requestData error
-        }
-        mediaRecorderRef.current.stop();
-        return;
-      }
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-        setIsListening(false);
-        return;
-      }
-    }
-
-    setVoiceNotice(null);
-
-    const hasMicApi =
-      typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
-
-    if (typeof window !== 'undefined' && window.isSecureContext === false && !hasMicApi) {
-      setVoiceNotice(
-        'Voice microphone capture requires HTTPS or http://localhost / http://127.0.0.1. Open the app over 127.0.0.1:5173 or type your phrase.'
-      );
-      return;
-    }
-
-    if (hasMicApi) {
-      try {
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-          });
-        } catch (constraintErr) {
-          const cname = (constraintErr as DOMException)?.name || '';
-          if (cname === 'OverconstrainedError' || cname === 'NotReadableError') {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          } else {
-            throw constraintErr;
-          }
-        }
-        mediaStreamRef.current = stream;
-
-        // Primary path in real browsers: direct 16 kHz mono PCM WAV capture with live RMS level bar
-        try {
-          const pcmSession = await startPcmWavCapture(stream, (pct) => setMicLevel(pct));
-          if (pcmSession) {
-            pcmCaptureRef.current = pcmSession;
-            setIsListening(true);
-            setVoiceNotice('Microphone recording (16 kHz WAV)... Speak clearly, then click Stop Mic.');
+        if (speakSeqRef.current !== mySeq) return;
+        // Fallback to browser speechSynthesis only if neural backend TTS is unavailable
+        if (
+          typeof window !== 'undefined' &&
+          'speechSynthesis' in window &&
+          window.speechSynthesis &&
+          typeof window.SpeechSynthesisUtterance !== 'undefined'
+        ) {
+          const voices = window.speechSynthesis.getVoices?.() || [];
+          if (voices.length > 0) {
+            const utter = new SpeechSynthesisUtterance(clean);
+            const preferred =
+              voices.find((v) => /female|jenny|aria|samantha|neerja|natural/i.test(v.name)) ||
+              voices.find((v) => /^en/i.test(v.lang));
+            if (preferred) utter.voice = preferred;
+            utter.onend = () => {
+              if (speakSeqRef.current === mySeq) setSpeakingMsgId(null);
+            };
+            utter.onerror = () => {
+              if (speakSeqRef.current === mySeq) setSpeakingMsgId(null);
+            };
+            window.speechSynthesis.speak(utter);
             return;
           }
-        } catch {
-          // Fall cleanly into MediaRecorder if Web Audio capture isn't supported
         }
+        setSpeakingMsgId(null);
+        const msg = err instanceof Error ? err.message : 'Unable to play Read Aloud audio.';
+        setNotice(msg);
+      }
+    },
+    [speakingMsgId, stopSpeaking]
+  );
 
-        if (typeof MediaRecorder !== 'undefined') {
-          mediaChunksRef.current = [];
-          const preferredMime =
-            typeof MediaRecorder.isTypeSupported === 'function' &&
-            MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-              ? 'audio/webm;codecs=opus'
-              : typeof MediaRecorder.isTypeSupported === 'function' &&
-                MediaRecorder.isTypeSupported('audio/webm')
-              ? 'audio/webm'
-              : typeof MediaRecorder.isTypeSupported === 'function' &&
-                MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
-              ? 'audio/ogg;codecs=opus'
-              : '';
+  const streamAssistantReply = useCallback(
+    (placeholderId: string, apiMsg: AiMessage, shouldSpeak: boolean) => {
+      stopTypingTimer();
+      const fullText = apiMsg.content || '';
+      setMsgs((prev) =>
+        prev.map((m) =>
+          m.id === placeholderId
+            ? {
+                ...m,
+                id: apiMsg.id || placeholderId,
+                full: fullText,
+                text: fullText,
+                shown: 0,
+                phase: 'streaming',
+                apiMessage: apiMsg,
+              }
+            : m
+        )
+      );
 
-          const recorder = preferredMime
-            ? new MediaRecorder(stream, { mimeType: preferredMime })
-            : new MediaRecorder(stream);
-
-          recorder.ondataavailable = (ev) => {
-            if (ev.data && ev.data.size > 0) {
-              mediaChunksRef.current.push(ev.data);
-            }
-          };
-
-          recorder.onstop = async () => {
-            setIsListening(false);
-            stopMediaStream();
-            mediaRecorderRef.current = null;
-
-            const audioBlob = new Blob(mediaChunksRef.current, {
-              type: recorder.mimeType || preferredMime || 'audio/webm',
-            });
-            mediaChunksRef.current = [];
-            await transcribeCapturedAudio(audioBlob, true);
-          };
-
-          mediaRecorderRef.current = recorder;
-          recorder.start(250);
-          setIsListening(true);
-          setVoiceNotice('Microphone recording... Speak clearly now, then click Stop Mic.');
-          return;
-        }
-      } catch (err) {
-        stopMediaStream();
-        const errName = (err as DOMException)?.name || '';
-        const errMsg = (err as Error)?.message || '';
-        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-          setVoiceNotice(
-            'Microphone permission was denied in the browser. Click the lock/mic icon in the address bar to allow microphone access.'
-          );
-          return;
-        }
-        if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-          setVoiceNotice(
-            'No microphone device found on this system. Connect a mic or type your phrase directly.'
-          );
-          return;
-        }
-        setVoiceNotice(
-          `Microphone error (${errName || 'audio'}): ${errMsg || 'Unable to access microphone device.'}`
+      if (typeof window === 'undefined' || !fullText) {
+        setMsgs((prev) =>
+          prev.map((m) =>
+            m.id === (apiMsg.id || placeholderId) ? { ...m, shown: fullText.length, phase: 'done' } : m
+          )
         );
         return;
       }
-    }
 
-    startBrowserSpeechRecognition();
-  };
-
-  const handleOpenVoiceExpenseDraft = async () => {
-    const text = inputText.trim();
-    if (!text) {
-      setVoiceNotice(
-        'Speak with the mic or type a phrase like "Spent 450 rupees on Swiggy lunch today" first.'
-      );
-      return;
-    }
-    setParsingDraft(true);
-    setError(null);
-    try {
-      const [draft, acctList, catList] = await Promise.all([
-        assistantApi.parseVoiceExpense(text),
-        accounts.length > 0 ? Promise.resolve(accounts) : financeApi.listAccounts(),
-        categories.length > 0 ? Promise.resolve(categories) : financeApi.listCategories(),
-      ]);
-      setAccounts(acctList);
-      setCategories(catList);
-      setVoiceDraft(draft);
-      setDraftType(draft.transaction_type);
-      setDraftAmount(draft.amount != null ? String(draft.amount) : '');
-      setDraftAccountId(draft.account_id || acctList[0]?.id || '');
-      setDraftCategoryId(draft.category_id || '');
-      setDraftDescription(draft.description || text);
-      setDraftMerchant(draft.merchant_payee || '');
-      setDraftDate(draft.transaction_date);
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to parse voice expense draft.');
-    } finally {
-      setParsingDraft(false);
-    }
-  };
-
-  const handleConfirmVoiceExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draftAccountId || !draftAmount || Number(draftAmount) <= 0) {
-      setError('Please select an account and enter a valid positive amount before saving.');
-      return;
-    }
-    setSavingDraft(true);
-    setError(null);
-    try {
-      if (activeDraftMessageId) {
-        const updatedMsg = await assistantApi.confirmMessageAction(activeDraftMessageId, {
-          account_id: draftAccountId,
-          transaction_type: draftType,
-          amount: draftAmount,
-          category_id: draftCategoryId || null,
-          description: draftDescription.trim() || 'Voice expense entry',
-          merchant_payee: draftMerchant.trim() || null,
-          transaction_date: draftDate,
-          notes: voiceDraft?.transcript ? `Voice transcript: ${voiceDraft.transcript}` : null,
+      const targetId = apiMsg.id || placeholderId;
+      let autoSpoken = false;
+      streamTimerRef.current = window.setInterval(() => {
+        setMsgs((prev) => {
+          const target = prev.find((x) => x.id === targetId);
+          if (!target) {
+            stopTypingTimer();
+            return prev;
+          }
+          const step = Math.max(8, Math.ceil(target.full.length / 45));
+          const next = Math.min(target.full.length, target.shown + step);
+          const done = next >= target.full.length;
+          if (done) {
+            stopTypingTimer();
+            if (shouldSpeak && !autoSpoken) {
+              autoSpoken = true;
+              const txt = target.full;
+              window.setTimeout(() => void speakText(txt, targetId), 0);
+            }
+          }
+          return prev.map((x) =>
+            x.id === targetId ? { ...x, shown: next, phase: done ? 'done' : 'streaming' } : x
+          );
         });
-        setActiveConversation((prev) =>
-          prev
-            ? {
-                ...prev,
-                messages: prev.messages.map((m) => (m.id === updatedMsg.id ? updatedMsg : m)),
-              }
-            : prev
-        );
-        setActiveDraftMessageId(null);
-      } else {
-        await financeApi.createTransaction({
-          account_id: draftAccountId,
-          transaction_type: draftType,
-          amount: draftAmount,
-          currency: 'INR',
-          category_id: draftCategoryId || null,
-          description: draftDescription.trim() || 'Voice expense entry',
-          merchant_payee: draftMerchant.trim() || null,
-          transaction_date: draftDate,
-          notes: voiceDraft?.transcript ? `Voice transcript: ${voiceDraft.transcript}` : null,
-        });
+      }, 18);
+    },
+    [speakText, stopTypingTimer]
+  );
+
+  const handleSelectProvider = async (nextId: WebProviderId) => {
+    setProvider(nextId);
+    updateProviderWarning(nextId, providerStatuses, webOn);
+    try {
+      await assistantApi.updatePreferences({ default_web_provider: nextId });
+      if (activeConvId) {
+        await assistantApi.updateConversation(activeConvId, { preferred_provider: nextId });
       }
-      setVoiceDraft(null);
-      setInputText('');
-      setStatusNotice('Confirmed transaction saved to your financial ledger.');
-    } catch (err) {
-      setError((err as Error)?.message || 'Unable to save confirmed transaction.');
-    } finally {
-      setSavingDraft(false);
+    } catch {
+      // Ignore transient preference error
     }
   };
 
-  const replaceConversationMessage = (updatedMsg: AiMessage) => {
-    setActiveConversation((prev) =>
-      prev
-        ? {
-            ...prev,
-            messages: prev.messages.map((m) => (m.id === updatedMsg.id ? updatedMsg : m)),
-          }
-        : prev
+  const handleToggleAutoExec = async () => {
+    const next = !autoExec;
+    setAutoExec(next);
+    try {
+      await assistantApi.updatePreferences({ auto_execute_actions: next });
+    } catch {
+      setAutoExec(!next);
+    }
+  };
+
+  const handleToggleAutoSpeak = async () => {
+    const next = !autoSpeak;
+    setAutoSpeak(next);
+    try {
+      await assistantApi.updatePreferences({ voice_read_aloud_enabled: next });
+    } catch {
+      setAutoSpeak(!next);
+    }
+  };
+
+  const handleToggleWeb = async () => {
+    const next = !webOn;
+    setWebOn(next);
+    updateProviderWarning(provider, providerStatuses, next);
+    try {
+      await assistantApi.updatePreferences({ web_search_enabled: next });
+      if (activeConvId) {
+        await assistantApi.updateConversation(activeConvId, { web_search_enabled: next });
+      }
+    } catch {
+      // Ignore error
+    }
+  };
+
+  const handleReindexDocs = async () => {
+    setMenuOpen(false);
+    try {
+      const res = await assistantApi.reindexRag();
+      setNotice(`Indexed ${res.chunks_indexed} chunks across ${res.documents_scanned} documents.`);
+      window.setTimeout(() => setNotice(null), 4000);
+    } catch {
+      setNotice('Could not reindex documents right now.');
+    }
+  };
+
+  const handleNewChat = async () => {
+    stopTypingTimer();
+    stickRef.current = true;
+    setMenuOpen(false);
+    setDraft('');
+    setMsgs([]);
+    try {
+      const created = await assistantApi.createConversation({
+        preferred_provider: provider,
+        web_search_enabled: webOn,
+      });
+      setActiveConvId(created.id);
+      setConversations((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
+    } catch {
+      setActiveConvId(null);
+    }
+    promptRef.current?.focus();
+  };
+
+  const handleSelectConversation = async (convId: string) => {
+    stopTypingTimer();
+    stickRef.current = true;
+    setActiveConvId(convId);
+    try {
+      const detail = await assistantApi.getConversation(convId);
+      setMsgs(mapDetailToUiMessages(detail));
+    } catch {
+      // Ignore load failure
+    }
+  };
+
+  const handleDeleteConversation = async (convId: string, label?: string) => {
+    setDeletingConvBusy(true);
+    try {
+      await assistantApi.deleteConversation(convId);
+      setConversations((prev) => prev.filter((c) => c.id !== convId));
+      if (activeConvId === convId) {
+        stopTypingTimer();
+        setActiveConvId(null);
+        setMsgs([]);
+      }
+      setConfirmDeleteConv(null);
+      pushToast({
+        tone: 'info',
+        title: `Deleted Chat${label ? `: ${label}` : ''}`,
+        description: 'Conversation history removed.',
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
+    } catch {
+      setNotice('Could not delete conversation right now.');
+    } finally {
+      setDeletingConvBusy(false);
+    }
+  };
+
+  const toggleHistCollapsed = () => {
+    setHistCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('fs-ai-hist-c', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const startHistResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = histWidth;
+    setIsResizingHist(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(220, Math.min(420, startW + (startX - ev.clientX)));
+      setHistWidth(next);
+    };
+    const onUp = (ev: PointerEvent) => {
+      setIsResizingHist(false);
+      const finalW = Math.max(220, Math.min(420, startW + (startX - ev.clientX)));
+      setHistWidth(finalW);
+      try {
+        localStorage.setItem('fs-ai-hist-w', String(Math.round(finalW)));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const sendMessageWithPrompt = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || busy) return;
+
+    const uid = `u-${Date.now()}`;
+    const aid = `a-${Date.now() + 1}`;
+    stickRef.current = true;
+    setDraft('');
+    setMsgs((prev) => [
+      ...prev,
+      { id: uid, role: 'user', text: trimmed, full: trimmed, shown: trimmed.length, phase: 'done' },
+      { id: aid, role: 'assistant', text: '', full: '', shown: 0, phase: 'thinking' },
+    ]);
+
+    try {
+      let convId = activeConvId;
+      const topicTitle = formatTopicTitle(trimmed);
+      if (!convId) {
+        const created = await assistantApi.createConversation({
+          title: topicTitle,
+          preferred_provider: provider,
+          web_search_enabled: webOn,
+        });
+        convId = created.id;
+        setActiveConvId(convId);
+        setConversations((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
+      } else {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId && (c.title === 'New Financial Chat' || !c.title)
+              ? { ...c, title: topicTitle }
+              : c
+          )
+        );
+      }
+
+      const extraCtx =
+        ctxOn && import.meta.env.MODE !== 'test'
+          ? {
+              workspace_context: {
+                budgets: loadBudgets(),
+                savings_goals: loadSavingsGoals(),
+                insurance_policies: loadInsurancePolicies(),
+              },
+            }
+          : {};
+
+      const reply = await assistantApi.sendMessage(convId, {
+        content: trimmed,
+        web_search_enabled: webOn,
+        web_provider: provider,
+        include_personal_context: ctxOn,
+        auto_execute: autoExec,
+        ...extraCtx,
+      });
+      streamAssistantReply(aid, reply, autoSpeak);
+      if (
+        import.meta.env.MODE !== 'test' &&
+        (reply.draft_action as Record<string, unknown> | null)?.execution_status === 'executed'
+      ) {
+        await Promise.resolve(billsApi.processReminders?.()).catch(() => null);
+        window.dispatchEvent(new Event('fs:notifications-changed'));
+      }
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message.trim() : '';
+      const isNetworkErr =
+        !detail ||
+        detail.toLowerCase().includes('failed to fetch') ||
+        detail.toLowerCase().includes('networkerror');
+      const fallbackMsg: AiMessage = {
+        id: aid,
+        conversation_id: activeConvId || 'local',
+        role: 'assistant',
+        content: isNetworkErr
+          ? 'Unable to reach the AI assistant service right now. Please try again.'
+          : detail,
+        web_search_used: false,
+        tools_invoked: [],
+        citations: [],
+        evidence_items: [],
+        status: 'error',
+        created_at: new Date().toISOString(),
+      };
+      streamAssistantReply(aid, fallbackMsg, false);
+    }
+  };
+
+  const handleStop = () => {
+    stopTypingTimer();
+    setMsgs((prev) => {
+      const last = prev[prev.length - 1];
+      if (!last || last.role !== 'assistant') return prev;
+      const cut = last.shown > 0 ? last.full.slice(0, last.shown) : '*Response stopped.*';
+      return prev.map((m) =>
+        m.id === last.id ? { ...m, full: cut, text: cut, shown: cut.length, phase: 'done' } : m
+      );
+    });
+  };
+
+  const handleRegen = async () => {
+    if (busy) return;
+    const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+    if (!lastUser) return;
+    const lastAsst = msgs[msgs.length - 1];
+    if (!lastAsst || lastAsst.role !== 'assistant') return;
+
+    stickRef.current = true;
+    const targetId = lastAsst.id;
+    setMsgs((prev) =>
+      prev.map((m) => (m.id === targetId ? { ...m, shown: 0, phase: 'thinking' } : m))
     );
-  };
-
-  const handleConfirmChatBillDraft = async (msgId: string, base: ChatBillDraftAction) => {
-    const edited = billDraftEdits[msgId];
-    const billName = (edited?.bill_name ?? base.bill_name ?? '').trim();
-    const billCategory = edited?.bill_category ?? base.bill_category ?? 'other';
-    const providerName = (edited?.provider_name ?? base.provider_name ?? '').trim();
-    const amt = edited?.expected_amount ?? (base.expected_amount != null ? String(base.expected_amount) : '');
-    const dueDate = edited?.due_date ?? base.due_date;
-    const billType = edited?.bill_type ?? base.bill_type ?? 'one_time';
-    const freq = edited?.frequency ?? base.frequency ?? 'monthly';
-
-    if (!billName || !amt || Number(amt) <= 0 || !dueDate) {
-      setError('Please provide a valid bill name, positive amount, and due date before adding the bill.');
-      return;
-    }
-
-    setSavingMsgDraftId(msgId);
-    setError(null);
     try {
-      const updatedMsg = await assistantApi.confirmMessageAction(msgId, {
-        bill_name: billName,
-        bill_category: billCategory,
-        provider_name: providerName || null,
-        bill_type: billType,
-        frequency: billType === 'recurring' ? freq : null,
-        expected_amount: Number(amt).toFixed(2),
-        due_date: dueDate,
-      });
-      replaceConversationMessage(updatedMsg);
-      setStatusNotice(`Bill "${billName}" added cleanly to Bills.`);
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to add bill to Bills.');
-    } finally {
-      setSavingMsgDraftId(null);
+      if (activeConvId) {
+        const extraCtx =
+          ctxOn && import.meta.env.MODE !== 'test'
+            ? {
+                workspace_context: {
+                  budgets: loadBudgets(),
+                  savings_goals: loadSavingsGoals(),
+                  insurance_policies: loadInsurancePolicies(),
+                },
+              }
+            : {};
+        const reply = await assistantApi.sendMessage(activeConvId, {
+          content: lastUser.text,
+          web_search_enabled: webOn,
+          web_provider: provider,
+          include_personal_context: ctxOn,
+          auto_execute: autoExec,
+          ...extraCtx,
+        });
+        streamAssistantReply(targetId, reply, autoSpeak);
+      }
+    } catch {
+      setMsgs((prev) => prev.map((m) => (m.id === targetId ? { ...m, phase: 'done' } : m)));
     }
   };
 
-  const handleConfirmChatSubscriptionDraft = async (
-    msgId: string,
-    base: ChatSubscriptionDraftAction
-  ) => {
-    const edited = subDraftEdits[msgId];
-    const subName = (edited?.subscription_name ?? base.subscription_name ?? '').trim();
-    const category = edited?.category ?? base.category ?? 'ott_streaming';
-    const amt = edited?.amount ?? (base.amount != null ? String(base.amount) : '');
-    const billingFrequency = edited?.billing_frequency ?? base.billing_frequency ?? 'monthly';
-    const nextRenewalDate = edited?.next_renewal_date ?? base.next_renewal_date;
-
-    if (!subName || !amt || Number(amt) <= 0 || !nextRenewalDate) {
-      setError('Please enter a valid subscription name, positive amount, and renewal date.');
-      return;
-    }
-
-    setSavingMsgDraftId(msgId);
-    setError(null);
-    try {
-      const updatedMsg = await assistantApi.confirmMessageAction(msgId, {
-        subscription_name: subName,
-        category,
-        amount: Number(amt).toFixed(2),
-        billing_frequency: billingFrequency,
-        next_renewal_date: nextRenewalDate,
-      });
-      replaceConversationMessage(updatedMsg);
-      setStatusNotice(`Subscription "${subName}" added cleanly to Subscriptions.`);
-    } catch (err) {
-      setError((err as Error)?.message || 'Failed to add subscription.');
-    } finally {
-      setSavingMsgDraftId(null);
+  const handleConfirmAction = async (messageId: string, payload: Record<string, unknown>) => {
+    const updated = await assistantApi.confirmMessageAction(messageId, payload);
+    setMsgs((prev) =>
+      prev.map((m) => (m.id === messageId ? { ...m, apiMessage: updated } : m))
+    );
+    if (import.meta.env.MODE !== 'test') {
+      await Promise.resolve(billsApi.processReminders?.()).catch(() => null);
+      window.dispatchEvent(new Event('fs:notifications-changed'));
     }
   };
 
-  const handleOpenChatTransactionDraft = async (
-    msgId: string,
-    draft: ChatTransactionDraftAction
-  ) => {
-    setError(null);
+  const handleOpenDraftExpense = async () => {
+    const transcript =
+      draft.trim() || [...msgs].reverse().find((m) => m.role === 'user')?.text || 'Expense draft';
     try {
-      const [acctList, catList] = await Promise.all([
-        accounts.length > 0 ? Promise.resolve(accounts) : financeApi.listAccounts(),
-        categories.length > 0 ? Promise.resolve(categories) : financeApi.listCategories(),
+      const [parsed, accts, cats] = await Promise.all([
+        assistantApi.parseVoiceExpense(transcript),
+        financeApi.listAccounts(),
+        financeApi.listCategories(),
       ]);
-      setAccounts(acctList);
-      setCategories(catList);
-      setActiveDraftMessageId(msgId);
-      setVoiceDraft({
-        transcript: draft.transcript,
-        transaction_type: draft.transaction_type || 'expense',
-        amount: draft.amount ?? null,
-        currency: draft.currency || 'INR',
-        category_id: draft.category_id ?? null,
-        category_name: draft.category_name ?? null,
-        account_id: draft.account_id ?? null,
-        account_name: draft.account_name ?? null,
-        description: draft.description ?? null,
-        merchant_payee: draft.merchant_payee ?? null,
-        transaction_date: draft.transaction_date,
-        missing_fields: draft.missing_fields || [],
-        requires_user_confirmation: true,
-      });
-      setDraftType(draft.transaction_type || 'expense');
-      setDraftAmount(draft.amount != null ? String(draft.amount) : '');
-      setDraftAccountId(draft.account_id || acctList[0]?.id || '');
-      setDraftCategoryId(draft.category_id || '');
-      setDraftDescription(draft.description || draft.transcript || '');
-      setDraftMerchant(draft.merchant_payee || '');
-      setDraftDate(draft.transaction_date);
-    } catch (err) {
-      setError((err as Error)?.message || 'Unable to load accounts and categories for confirmation.');
+      setAccounts(accts);
+      setCategories(cats);
+      setVoiceDraft(parsed);
+    } catch {
+      setNotice('Could not parse an expense draft from that prompt.');
     }
   };
 
-  const renderDraftActionCard = (msg: AiMessage) => {
-    if (!msg.draft_action || typeof msg.draft_action !== 'object') return null;
-    const draftObj = msg.draft_action as {
-      action_type?: string;
-      execution_status?: string;
-      execution_mode?: string;
-      executed_label?: string;
-    };
-    const actionType = draftObj.action_type;
-
-    if (draftObj.execution_status === 'executed') {
-      const targetView =
-        actionType === 'create_bill'
-          ? 'bills'
-          : actionType === 'create_subscription'
-          ? 'subscriptions'
-          : 'transactions';
-      const targetLabel =
-        actionType === 'create_bill'
-          ? 'Bills'
-          : actionType === 'create_subscription'
-          ? 'Subscriptions'
-          : 'Transactions';
-      return (
-        <div className="mt-3 p-3 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-900 text-xs flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center space-x-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>
-              <strong>
-                {draftObj.execution_mode === 'auto' ? 'Auto-Executed & Saved:' : 'Confirmed & Saved:'}
-              </strong>{' '}
-              {draftObj.executed_label || `${targetLabel} entry created`}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => onNavigate(targetView)}
-            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shrink-0"
-          >
-            Open {targetLabel} →
-          </button>
-        </div>
-      );
+  const handleConfirmVoiceExpense = async (payload: {
+    account_id: string;
+    category_id?: string;
+    transaction_type: 'expense' | 'income';
+    amount: string;
+    description: string;
+    merchant_payee?: string;
+    transaction_date: string;
+  }) => {
+    setSavingExpense(true);
+    try {
+      await financeApi.createTransaction(payload);
+      setVoiceDraft(null);
+      setNotice('Expense saved to your ledger cleanly.');
+    } finally {
+      setSavingExpense(false);
     }
-
-    if (actionType === 'create_bill') {
-      const base = msg.draft_action as ChatBillDraftAction;
-      const formVal = billDraftEdits[msg.id] || {
-        bill_name: base.bill_name || '',
-        bill_category: base.bill_category || 'electricity',
-        provider_name: base.provider_name || '',
-        expected_amount: base.expected_amount != null ? String(base.expected_amount) : '',
-        due_date: base.due_date || '',
-        bill_type: base.bill_type || 'one_time',
-        frequency: base.frequency || 'monthly',
-      };
-      const updateField = (patch: Partial<typeof formVal>) => {
-        setBillDraftEdits((prev) => ({
-          ...prev,
-          [msg.id]: { ...formVal, ...patch },
-        }));
-      };
-      const isSaving = savingMsgDraftId === msg.id;
-
-      return (
-        <div className="mt-3 p-3.5 rounded-xl border border-indigo-200 bg-white text-xs space-y-3 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-indigo-900">
-              Pending Bill Draft (Review &amp; Confirm to add to Bills)
-            </span>
-            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px]">
-              Not saved yet
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <label className="block space-y-1">
-              <span className="text-slate-600 font-medium">Bill Name</span>
-              <input
-                type="text"
-                value={formVal.bill_name}
-                onChange={(e) => updateField({ bill_name: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-slate-900"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-slate-600 font-medium">Amount (INR)</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={formVal.expected_amount}
-                onChange={(e) => updateField({ expected_amount: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-slate-900"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-slate-600 font-medium">Due Date</span>
-              <input
-                type="date"
-                value={formVal.due_date}
-                onChange={(e) => updateField({ due_date: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-slate-900"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-slate-600 font-medium">Category</span>
-              <select
-                value={formVal.bill_category}
-                onChange={(e) => updateField({ bill_category: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white text-slate-900"
-              >
-                <option value="electricity">Electricity</option>
-                <option value="water">Water</option>
-                <option value="gas">Gas</option>
-                <option value="internet">Internet / Broadband</option>
-                <option value="mobile_postpaid">Mobile Postpaid</option>
-                <option value="mobile_recharge">Mobile Recharge</option>
-                <option value="rent">Rent</option>
-                <option value="insurance">Insurance</option>
-                <option value="loan_emi">Loan EMI</option>
-                <option value="credit_card">Credit Card</option>
-                <option value="maintenance">Maintenance</option>
-                <option value="other">Other</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => onNavigate('bills')}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium"
-            >
-              Open Bills Page
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => handleConfirmChatBillDraft(msg.id, base)}
-              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold"
-            >
-              {isSaving ? 'Adding Bill...' : 'Confirm & Add Bill'}
-            </button>
-          </div>
-        </div>
-      );
-    }
-
-    if (actionType === 'create_subscription') {
-      const base = msg.draft_action as ChatSubscriptionDraftAction;
-      const formVal = subDraftEdits[msg.id] || {
-        subscription_name: base.subscription_name || '',
-        category: base.category || 'ott_streaming',
-        amount: base.amount != null ? String(base.amount) : '',
-        billing_frequency: base.billing_frequency || 'monthly',
-        next_renewal_date: base.next_renewal_date || '',
-      };
-      const updateSubField = (patch: Partial<typeof formVal>) => {
-        setSubDraftEdits((prev) => ({
-          ...prev,
-          [msg.id]: { ...formVal, ...patch },
-        }));
-      };
-      const isSaving = savingMsgDraftId === msg.id;
-
-      return (
-        <div className="mt-3 p-3.5 rounded-xl border border-indigo-200 bg-white text-xs space-y-3 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-indigo-900">
-              Pending OTT / Subscription Draft (Review &amp; Confirm)
-            </span>
-            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px]">
-              Not saved yet
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <label className="block space-y-1">
-              <span className="text-slate-600 font-medium">Service Name</span>
-              <input
-                type="text"
-                value={formVal.subscription_name}
-                onChange={(e) => updateSubField({ subscription_name: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-slate-900"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-slate-600 font-medium">Amount (INR)</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={formVal.amount}
-                onChange={(e) => updateSubField({ amount: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-slate-900"
-              />
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-slate-600 font-medium">Frequency</span>
-              <select
-                value={formVal.billing_frequency}
-                onChange={(e) =>
-                  updateSubField({
-                    billing_frequency: e.target.value as typeof formVal.billing_frequency,
-                  })
-                }
-                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white text-slate-900"
-              >
-                <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
-                <option value="quarterly">Quarterly</option>
-                <option value="half_yearly">Half Yearly</option>
-                <option value="yearly">Yearly</option>
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-slate-600 font-medium">Next Renewal</span>
-              <input
-                type="date"
-                value={formVal.next_renewal_date}
-                onChange={(e) => updateSubField({ next_renewal_date: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-slate-900"
-              />
-            </label>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => onNavigate('subscriptions')}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium"
-            >
-              Open Subscriptions Page
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => handleConfirmChatSubscriptionDraft(msg.id, base)}
-              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold"
-            >
-              {isSaving ? 'Adding...' : 'Confirm & Add Subscription'}
-            </button>
-          </div>
-        </div>
-      );
-    }
-
-    if (actionType === 'create_transaction') {
-      const txDraft = msg.draft_action as ChatTransactionDraftAction;
-      return (
-        <div className="mt-3 p-3 rounded-xl border border-indigo-200 bg-white text-xs flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span className="font-semibold text-indigo-900">
-              Pending Transaction Draft ({txDraft.transaction_type}: ₹{txDraft.amount ?? '—'})
-            </span>
-            <p className="text-slate-600 mt-0.5">
-              Select account &amp; confirm to record this in your ledger.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => handleOpenChatTransactionDraft(msg.id, txDraft)}
-            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
-          >
-            Review &amp; Save Expense
-          </button>
-        </div>
-      );
-    }
-
-    return null;
   };
 
-  const renderEvidenceSection = (msg: AiMessage) => {
-    if (!msg.evidence_items || msg.evidence_items.length === 0) return null;
-    const personalItems = msg.evidence_items.filter((e) => e.origin !== 'external_web');
-    const webItems = msg.evidence_items.filter((e) => e.origin === 'external_web');
-    const citationByEvidence = new Map(msg.citations.map((c) => [c.evidence_id, c.citation_id]));
-    const isOpen = openEvidenceMsgIds[msg.id] ?? true;
-
-    const renderCard = (item: EvidenceItem) => {
-      const citNum = citationByEvidence.get(item.evidence_id);
-      const cardKey = `${msg.id}:${citNum ?? item.evidence_id}`;
-      const isHighlighted = highlightedCitationKey === cardKey;
-      const expanded = expandedEvidenceIds[cardKey] ?? false;
-      const safeUrl = getSafeExternalUrl(item.url);
-      const pageNum =
-        typeof item.meta?.page_number === 'number' ? item.meta.page_number : null;
-
-      return (
-        <div
-          key={item.evidence_id}
-          className={`p-3 rounded-lg border text-xs transition-colors ${
-            isHighlighted
-              ? 'border-indigo-400 bg-indigo-50/70'
-              : 'border-slate-200 bg-slate-50/60'
-          }`}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center flex-wrap gap-1.5 min-w-0">
-              {citNum !== undefined && (
-                <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white font-semibold text-[11px]">
-                  [{citNum}]
-                </span>
-              )}
-              <span className="font-semibold text-slate-900 truncate">{item.title}</span>
-              {item.origin === 'personal_document' && (
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                    item.is_confirmed_source
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : 'bg-amber-50 text-amber-800 border border-amber-200'
-                  }`}
-                >
-                  {item.is_confirmed_source ? 'Confirmed Document' : 'OCR Extracted (Unreviewed)'}
-                </span>
-              )}
-              {pageNum !== null && (
-                <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px]">
-                  Page {pageNum}
-                </span>
-              )}
-              {item.provider && (
-                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] uppercase font-medium">
-                  {item.provider}
-                </span>
-              )}
-            </div>
-
-            {safeUrl && (
-              <a
-                href={safeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center space-x-1 text-indigo-600 hover:text-indigo-800 font-medium shrink-0"
-              >
-                <span>{item.domain || 'Open Source'}</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            )}
-          </div>
-
-          <p className="mt-1.5 text-slate-700 leading-relaxed">{item.summary}</p>
-
-          {(item.published_at || item.retrieved_at || item.source_reference) && (
-            <div className="mt-1.5 flex flex-wrap gap-3 text-[11px] text-slate-500">
-              {item.source_reference && <span>Source: {item.source_reference}</span>}
-              {item.published_at && <span>Published: {item.published_at.slice(0, 10)}</span>}
-              {item.retrieved_at && <span>Retrieved: {item.retrieved_at.slice(0, 10)}</span>}
-            </div>
-          )}
-
-          {item.excerpt && (
-            <div className="mt-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setExpandedEvidenceIds((prev) => ({ ...prev, [cardKey]: !expanded }))
-                }
-                className="text-[11px] font-medium text-indigo-600 hover:underline"
-              >
-                {expanded ? 'Hide excerpt' : 'Show excerpt'}
-              </button>
-              {expanded && (
-                <pre className="mt-1.5 p-2 rounded bg-white border border-slate-200 text-[11px] text-slate-700 whitespace-pre-wrap font-sans max-h-44 overflow-y-auto">
-                  {item.excerpt}
-                </pre>
-              )}
-            </div>
-          )}
-        </div>
-      );
-    };
-
-    return (
-      <div className="mt-3 pt-2.5 border-t border-slate-200/80">
-        <button
-          type="button"
-          onClick={() =>
-            setOpenEvidenceMsgIds((prev) => ({ ...prev, [msg.id]: !isOpen }))
+  const handleToggleMic = async () => {
+    if (isRecording) {
+      setIsRecording(false);
+      if (pcmSessionRef.current) {
+        const session = pcmSessionRef.current;
+        pcmSessionRef.current = null;
+        try {
+          const { blob, hadSignal, durationMs } = await session.stop();
+          if (durationMs < 350 || !hadSignal) {
+            setNotice(
+              durationMs < 350
+                ? 'Recording was too short. Hold/keep the mic active while speaking.'
+                : 'No microphone speech detected. Check your Linux input device or mic volume and try again.'
+            );
+            return;
           }
-          className="text-xs font-semibold text-slate-600 hover:text-slate-900 flex items-center space-x-1.5"
-        >
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-          <span>
-            {isOpen ? 'Hide' : 'Show'} Sources &amp; Evidence ({msg.evidence_items.length})
-          </span>
-        </button>
+          const res = await assistantApi.transcribeVoice(blob);
+          setDraft((prev) => (prev ? `${prev} ${res.transcript}` : res.transcript));
+        } catch (err) {
+          setNotice(err instanceof Error ? err.message : 'Voice transcription failed.');
+        } finally {
+          streamRef.current?.getTracks().forEach((t) => t.stop());
+          streamRef.current = null;
+        }
+        return;
+      }
+      if (recorderRef.current) {
+        recorderRef.current.stop();
+        recorderRef.current = null;
+      }
+      return;
+    }
 
-        {isOpen && (
-          <div className="mt-2.5 space-y-3">
-            {personalItems.length > 0 && (
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 mb-1.5 flex items-center space-x-1">
-                  <Database className="w-3 h-3" />
-                  <span>Personal Financial Records &amp; Documents</span>
-                </div>
-                <div className="space-y-2">{personalItems.map(renderCard)}</div>
-              </div>
-            )}
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      streamRef.current = stream;
+      setIsRecording(true);
 
-            {webItems.length > 0 && (
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-700 mb-1.5 flex items-center space-x-1">
-                  <Globe className="w-3 h-3" />
-                  <span>External Web Research Sources</span>
-                </div>
-                <div className="space-y-2">{webItems.map(renderCard)}</div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
+      const pcm = await startPcmWavCapture(stream, () => {});
+      if (pcm) {
+        pcmSessionRef.current = pcm;
+        return;
+      }
+
+      audioChunksRef.current = [];
+      const mr = new MediaRecorder(stream);
+      recorderRef.current = mr;
+      mr.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        const blob = new Blob(audioChunksRef.current, { type: mr.mimeType || 'audio/webm' });
+        try {
+          const res = await assistantApi.transcribeVoice(blob);
+          setDraft((prev) => (prev ? `${prev} ${res.transcript}` : res.transcript));
+        } catch {
+          setNotice('Voice transcription failed.');
+        }
+      };
+      mr.start();
+    } catch {
+      setIsRecording(false);
+      setNotice('Microphone permission was denied.');
+    }
   };
 
-  if (loadingInit) {
-    return (
-      <div className="p-8 text-center text-slate-500 text-sm">
-        Loading AI Personal Finance Assistant...
-      </div>
-    );
-  }
+  const empty = msgs.length === 0;
+  const canSend = !!draft.trim() && !busy;
+  const rows = Math.min(6, Math.max(1, (draft.match(/\n/g) || []).length + 1));
+  const { today, fiveDays, sevenDays } = useMemo(
+    () => groupConversationsByRecency(conversations),
+    [conversations]
+  );
+
+  const onStyle: React.CSSProperties = {
+    fontSize: '10.5px',
+    fontWeight: 600,
+    letterSpacing: '.06em',
+    color: '#b4e33d',
+  };
+  const offStyle: React.CSSProperties = {
+    fontSize: '10.5px',
+    fontWeight: 600,
+    letterSpacing: '.06em',
+    color: '#6f7b75',
+  };
+
+  const composerStyle: React.CSSProperties = empty
+    ? {
+        marginTop: 'clamp(16px,4vh,42px)',
+        width: 'min(100% - 64px, 780px)',
+        height: 'clamp(130px,21vh,215px)',
+        boxSizing: 'border-box',
+        padding: 'clamp(16px,2.2vh,24px) 24px clamp(16px,2vh,22px)',
+        borderRadius: '32px',
+        border: '1px solid #3d4634',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        backdropFilter: 'blur(20px)',
+        background: COMPOSER_BG,
+      }
+    : {
+        marginTop: 0,
+        width: '100%',
+        maxWidth: '880px',
+        boxSizing: 'border-box',
+        padding: '16px 16px 12px 22px',
+        borderRadius: '28px',
+        border: '1px solid #3d4634',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+        backdropFilter: 'blur(20px)',
+        background: COMPOSER_BG,
+      };
+
+  const renderHistoryList = (items: AiConversationSummary[]) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      {items.map((chat) => {
+        const active = chat.id === activeConvId;
+        const topicLabel = formatTopicTitle(chat.title);
+        return (
+          <div
+            key={chat.id}
+            className="hitem-wrap"
+            style={{ position: 'relative', display: 'flex', alignItems: 'center' }}
+          >
+            <a
+              className="hitem"
+              href={`#chat-${chat.id}`}
+              title={chat.title || topicLabel}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleSelectConversation(chat.id);
+              }}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: '44px',
+                boxSizing: 'border-box',
+                padding: '0 34px 0 12px',
+                borderRadius: '14px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                textDecoration: 'none',
+                color: active ? '#ffffff' : '#c8d1cc',
+                background: active ? '#0e2019' : 'rgba(7, 16, 13, 0.72)',
+                border: active ? '1px solid #2b543a' : '1px solid rgba(255, 255, 255, 0.06)',
+              }}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke={active ? '#8bee42' : '#7f8c85'}
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{ flex: 'none' }}
+                aria-hidden="true"
+              >
+                <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+              </svg>
+              <span
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: '13px',
+                  fontWeight: active ? 500 : 400,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {topicLabel}
+              </span>
+            </a>
+            <button
+              type="button"
+              className="cb-hist-del"
+              aria-label={`Delete chat ${topicLabel}`}
+              title="Delete chat"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setConfirmDeleteConv({ id: chat.id, title: topicLabel });
+              }}
+              style={{
+                position: 'absolute',
+                right: '7px',
+                width: '24px',
+                height: '24px',
+                borderRadius: '7px',
+                border: 0,
+                background: 'transparent',
+                color: '#7d8a84',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                padding: 0,
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.color = '#ff7a7a';
+                e.currentTarget.style.background = 'rgba(255, 122, 122, 0.12)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.color = '#7d8a84';
+                e.currentTarget.style.background = 'transparent';
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              </svg>
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
-    <div className="space-y-4">
-      {/* Header & Controls Bar */}
-      <div className="glass-panel rounded-2xl border border-indigo-200/80 p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <div className="flex items-center space-x-2">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shadow-xs">
-              <Bot className="w-5 h-5" />
+    <div className="cb-ai-root" data-document-role="page" data-label="AI Chat">
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          pointerEvents: 'none',
+          background: 'radial-gradient(circle 240px at 130px 155px, rgba(83,97,48,0.65) 0%, rgba(83,97,48,.3) 50%, transparent 100%)',
+        }}
+      />
+
+      <div
+        className="mainrow"
+        style={{
+          position: 'relative',
+          zIndex: 1,
+          flex: 1,
+          minHeight: 0,
+          padding: '16px',
+          display: 'flex',
+          gap: '16px',
+        }}
+      >
+        <section
+          aria-label="Chat"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            position: 'relative',
+            boxSizing: 'border-box',
+            borderRadius: '40px',
+            border: '1px solid #30352f',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            backdropFilter: 'blur(24px)',
+            background: 'radial-gradient(ellipse 340px 170px at 32% 94%, #1d2a26 0%, transparent 100%)',
+          }}
+        >
+          <div className="chathead" style={{ position: 'relative', zIndex: 5, padding: 'clamp(14px, 2.7vh, 27px) 24px 0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px 16px' }}>
+            <div style={{ height: '53px', boxSizing: 'border-box', padding: '0 14px 0 10px', borderRadius: '27px', display: 'flex', alignItems: 'center', gap: '12px', background: '#031a07', border: '1.5px solid #1b5a24' }}>
+              <VortexOrbSmall spinning size={36} />
+              <span style={{ fontSize: '14px', fontWeight: 500, color: '#f8fcfb' }}>Kiyora AI</span>
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-slate-900">
-                AI Personal Finance Assistant
-              </h2>
-              <p className="text-xs text-slate-500">
-                Read-only personal ledger tools, Document RAG, multi-provider web research &amp; voice expense drafts
-              </p>
-            </div>
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 3-Provider Selector */}
-          <div
-            className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1"
-            role="group"
-            aria-label="Web research provider selector"
-          >
-            {providers.map((p) => {
-              const active = selectedProvider === p.provider;
-              return (
-                <button
-                  key={p.provider}
-                  type="button"
-                  onClick={() => handleSelectProvider(p.provider)}
-                  title={p.description}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center space-x-1.5 transition-colors ${
-                    active
-                      ? 'bg-white text-indigo-700 shadow-xs border border-indigo-200'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{p.display_name}</span>
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      p.configured ? 'bg-emerald-500' : 'bg-amber-400'
-                    }`}
-                    title={p.configured ? 'Configured' : 'Unavailable (key missing)'}
-                  />
-                </button>
-              );
-            })}
-          </div>
-
-          <label className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={webSearchEnabled}
-              onChange={(e) => handleToggleWebSearch(e.target.checked)}
-              className="rounded text-indigo-600"
-            />
-            <Globe className="w-3.5 h-3.5 text-blue-600" />
-            <span>Web Research</span>
-          </label>
-
-          <label className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includePersonalContext}
-              onChange={(e) => setIncludePersonalContext(e.target.checked)}
-              className="rounded text-indigo-600"
-            />
-            <Database className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Personal Context</span>
-          </label>
-
-          <label
-            className={`inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer ${
-              autoExecuteActions
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 font-medium'
-                : 'border-slate-200 bg-white text-slate-700'
-            }`}
-            title="When ON, chat commands like adding bills or OTT subscriptions save automatically; when OFF, you review & confirm manually."
-          >
-            <input
-              type="checkbox"
-              checked={autoExecuteActions}
-              onChange={(e) => handleToggleAutoExecute(e.target.checked)}
-              className="rounded text-emerald-600"
-            />
-            <Sparkles className={`w-3.5 h-3.5 ${autoExecuteActions ? 'text-emerald-600' : 'text-amber-500'}`} />
-            <span>Auto-Execute Actions</span>
-          </label>
-
-          <label
-            className={`inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer ${
-              voiceReadAloudEnabled
-                ? 'border-indigo-300 bg-indigo-50 text-indigo-900 font-medium'
-                : 'border-slate-200 bg-white text-slate-700'
-            }`}
-            title="Automatically read new AI replies aloud using voice playback"
-          >
-            <input
-              type="checkbox"
-              checked={voiceReadAloudEnabled}
-              onChange={(e) => handleToggleVoiceReadAloud(e.target.checked)}
-              className="rounded text-indigo-600"
-            />
-            <Volume2 className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Auto-Speak</span>
-          </label>
-
-          {speakingMessageId && (
-            <button
-              type="button"
-              onClick={stopActivePlayback}
-              className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-medium text-rose-700"
-            >
-              <VolumeX className="w-3.5 h-3.5" />
-              <span>Stop Audio</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleReindexRag}
-            disabled={reindexing}
-            className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${reindexing ? 'animate-spin' : ''}`} />
-            <span>Reindex Docs</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Banners */}
-      {webSearchEnabled && activeProviderObj && !activeProviderObj.configured && (
-        <div className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs flex items-center justify-between gap-2">
-          <div className="flex items-center space-x-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              Selected web provider <strong>{activeProviderObj.display_name}</strong> is not configured on the server. Live web searches using this provider will report an error instead of silently falling back to another provider.
-            </span>
-          </div>
-          {preferences && (
-            <span className="text-[11px] font-mono text-amber-700 shrink-0">
-              Saved preference: {preferences.default_web_provider}
-            </span>
-          )}
-        </div>
-      )}
-
-      {error && (
-        <div className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>{error}</span>
-          </div>
-          <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {statusNotice && (
-        <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{statusNotice}</span>
-          </div>
-          <button type="button" onClick={() => setStatusNotice(null)} aria-label="Dismiss notice">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {voiceNotice && (
-        <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-900 text-xs flex items-center justify-between">
-          <span>{voiceNotice}</span>
-          <button type="button" onClick={() => setVoiceNotice(null)} aria-label="Dismiss voice notice">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Main Split Workspace: Conversation History + Chat Stream */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Conversation Sidebar */}
-        <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 p-3 flex flex-col max-h-[680px]">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Conversations
-            </h3>
-            <button
-              type="button"
-              onClick={handleCreateConversation}
-              className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>New Chat</span>
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto space-y-1.5">
-            {conversations.length === 0 ? (
-              <div className="p-4 text-center text-xs text-slate-500">
-                No conversations yet. Start asking about your finances or Indian tax rules.
-              </div>
-            ) : (
-              conversations.map((conv) => {
-                const isActive = activeConversation?.id === conv.id;
-                const isEditing = editingTitleId === conv.id;
-                return (
-                  <div
-                    key={conv.id}
-                    className={`group rounded-xl border p-2.5 transition-colors ${
-                      isActive
-                        ? 'border-indigo-300 bg-indigo-50/70'
-                        : 'border-slate-100 hover:bg-slate-50'
-                    }`}
-                  >
-                    {isEditing ? (
-                      <div className="flex items-center space-x-1">
-                        <input
-                          type="text"
-                          value={editingTitleValue}
-                          onChange={(e) => setEditingTitleValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveTitle(conv.id);
-                            if (e.key === 'Escape') setEditingTitleId(null);
-                          }}
-                          className="flex-1 px-2 py-1 text-xs border border-indigo-300 rounded bg-white"
-                          autoFocus
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveTitle(conv.id)}
-                          className="p-1 text-emerald-600"
-                          aria-label="Save title"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex items-start justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleSelectConversation(conv.id)}
-                          className="text-left flex-1 min-w-0"
-                        >
-                          <div className="text-xs font-semibold text-slate-900 truncate">
-                            {conv.title}
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5">
-                            {formatDate(conv.updated_at)}
-                          </div>
-                        </button>
-                        <div className="flex items-center space-x-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingTitleId(conv.id);
-                              setEditingTitleValue(conv.title);
-                            }}
-                            className="p-1 text-slate-400 hover:text-indigo-600"
-                            aria-label={`Rename ${conv.title}`}
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteConversation(conv.id)}
-                            className="p-1 text-slate-400 hover:text-rose-600"
-                            aria-label={`Delete ${conv.title}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <div className="pt-3 mt-3 border-t border-slate-100 text-[11px] text-slate-500 flex items-center justify-between">
-            <span>Read-only ledger safeguard</span>
-            <button
-              type="button"
-              onClick={() => onNavigate('documents')}
-              className="text-indigo-600 hover:underline inline-flex items-center space-x-1"
-            >
-              <FileText className="w-3 h-3" />
-              <span>Documents</span>
-            </button>
-          </div>
-        </aside>
-
-        {/* Main Chat Area */}
-        <section className="lg:col-span-9 bg-white rounded-2xl border border-slate-200 flex flex-col min-h-[600px] max-h-[680px]">
-          {/* Message Stream */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {!activeConversation || activeConversation.messages.length === 0 ? (
-              <div className="py-10 px-4 max-w-2xl mx-auto text-center space-y-5">
-                <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center mx-auto">
-                  <Sparkles className="w-6 h-6" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Ask anything about your finances, uploaded documents, or Indian rules
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Personal financial questions never leak your account balances to external search providers. Select Tavily, Firecrawl, or LangSearch above whenever you want live web citations.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left">
-                  {STARTER_PROMPTS.map((prompt) => (
+            <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '10px' }}>
+              <div className="ctl" role="group" aria-label="Search provider" style={{ boxSizing: 'border-box', padding: '3px', borderRadius: '999px', background: '#0a110e', border: '1px solid #1f2924', display: 'flex', alignItems: 'center', gap: '2px' }}>
+                {DEFAULT_PROVIDERS.map((p) => {
+                  const pressed = provider === p.id;
+                  return (
                     <button
-                      key={prompt}
+                      key={p.id}
                       type="button"
-                      onClick={() => handleSendMessage(prompt)}
-                      className="p-3 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 text-xs text-slate-700 transition-colors"
+                      className="hbtn"
+                      aria-pressed={pressed}
+                      onClick={() => void handleSelectProvider(p.id)}
+                      style={{
+                        height: '100%',
+                        boxSizing: 'border-box',
+                        padding: '0 12px',
+                        borderRadius: '999px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        font: 'inherit',
+                        fontSize: '12.5px',
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        color: pressed ? '#d6ef5c' : '#97a39d',
+                        background: pressed ? '#16220f' : 'transparent',
+                        border: pressed ? '1px solid #4d6b1c' : '1px solid transparent',
+                      }}
                     >
-                      {prompt}
+                      {p.label}
+                      <span aria-hidden="true" style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#2ecc8f', boxShadow: '0 0 6px rgba(46,204,143,.7)' }} />
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
-            ) : (
-              activeConversation.messages.map((msg) => {
-                const isUser = msg.role === 'user';
-                const citIds = new Set(msg.citations.map((c) => c.citation_id));
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
-                  >
+
+              <button
+                type="button"
+                className="hbtn ctl"
+                aria-label="Auto-Execute Actions"
+                aria-pressed={autoExec}
+                onClick={() => void handleToggleAutoExec()}
+                style={autoExec ? PILL_ON : PILL_OFF}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+                </svg>
+                Auto-Execute Actions
+              </button>
+
+              <button
+                type="button"
+                className="hbtn ctl"
+                aria-label="Auto-Speak"
+                aria-pressed={autoSpeak}
+                onClick={() => void handleToggleAutoSpeak()}
+                style={autoSpeak ? PILL_ON : PILL_OFF}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M11 5 6 9H2v6h4l5 4V5z" />
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                </svg>
+                Auto-Speak
+              </button>
+
+              <button
+                type="button"
+                className="hbtn ctl"
+                aria-label={histCollapsed ? 'Show History Chat' : 'Collapse History Chat'}
+                aria-expanded={!histCollapsed}
+                onClick={toggleHistCollapsed}
+                style={histCollapsed ? PILL_ON : PILL_OFF}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="3" />
+                  <path d="M15 4v16" />
+                </svg>
+                {histCollapsed ? 'History' : 'Hide History'}
+              </button>
+
+              <div style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className="hbtn ctl kebab"
+                  aria-label="More options"
+                  aria-expanded={menuOpen}
+                  onClick={() => setMenuOpen((o) => !o)}
+                  style={{ boxSizing: 'border-box', width: '40px', borderRadius: '50%', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f8fcfb', background: '#0a110e', border: '1px solid #1f2924' }}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <circle cx="12" cy="5" r="1.7" />
+                    <circle cx="12" cy="12" r="1.7" />
+                    <circle cx="12" cy="19" r="1.7" />
+                  </svg>
+                </button>
+                {menuOpen && (
+                  <>
+                    <div onClick={() => setMenuOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 1 }} />
                     <div
-                      className={`max-w-[90%] rounded-2xl p-4 ${
-                        isUser
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-50 border border-slate-200 text-slate-900 w-full'
-                      }`}
+                      role="menu"
+                      aria-label="Chat options"
+                      style={{
+                        position: 'absolute',
+                        top: 'calc(100% + 10px)',
+                        right: 0,
+                        zIndex: 2,
+                        width: '254px',
+                        boxSizing: 'border-box',
+                        padding: '8px',
+                        borderRadius: '18px',
+                        background: '#0a110e',
+                        border: '1px solid #232d28',
+                        boxShadow: '0 18px 40px rgba(0,0,0,.6)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
+                      }}
                     >
-                      {isUser ? (
-                        <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
-                      ) : (
-                        <>
-                          {/* Metadata Header */}
-                          <div className="flex items-center justify-between flex-wrap gap-2 mb-2 pb-2 border-b border-slate-200/70">
-                            <div className="flex items-center flex-wrap gap-1.5 text-[11px]">
-                              <span className="font-semibold text-slate-700">Assistant</span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full font-medium ${
-                                  msg.web_search_used
-                                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                }`}
-                              >
-                                {msg.web_search_used
-                                  ? `Web Research (${msg.provider_used || 'web'})`
-                                  : 'Personal Records / Deterministic'}
-                              </span>
-                              {msg.llm_model && (
-                                <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-mono">
-                                  {msg.llm_model}
-                                </span>
-                              )}
-                              {msg.tools_invoked.map((tool) => (
-                                <span
-                                  key={tool}
-                                  className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600"
-                                >
-                                  {tool}
-                                </span>
-                              ))}
-                            </div>
-
-                            {ttsSupported && (
-                              <button
-                                type="button"
-                                onClick={() => speakText(msg)}
-                                className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] text-slate-700"
-                              >
-                                {speakingMessageId === msg.id ? (
-                                  <>
-                                    <VolumeX className="w-3.5 h-3.5 text-rose-600" />
-                                    <span>Stop</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Volume2 className="w-3.5 h-3.5 text-indigo-600" />
-                                    <span>Read Aloud</span>
-                                  </>
-                                )}
-                              </button>
-                            )}
-                          </div>
-
-                          {msg.error_message && (
-                            <div className="mb-2.5 p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-center space-x-2">
-                              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                              <span>{msg.error_message}</span>
-                            </div>
-                          )}
-
-                          {renderTextWithCitations(msg.content, citIds, (citNum) => {
-                            setOpenEvidenceMsgIds((prev) => ({ ...prev, [msg.id]: true }));
-                            setHighlightedCitationKey(`${msg.id}:${citNum}`);
-                          })}
-
-                          {renderDraftActionCard(msg)}
-
-                          {renderEvidenceSection(msg)}
-                        </>
-                      )}
+                      <button type="button" className="mitem" role="menuitem" onClick={() => void handleReindexDocs()} style={{ height: '38px', boxSizing: 'border-box', padding: '0 14px', border: 0, borderRadius: '10px', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '14px', font: 'inherit', fontSize: '14px', color: '#e5eee9', textAlign: 'left' }}>
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#a2e03a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg>
+                        <span style={{ flex: 1 }}>Reindex Docs</span>
+                        <span style={{ fontSize: '10.5px', letterSpacing: '.06em', color: '#7d8a84' }}>RAG</span>
+                      </button>
+                      <button type="button" className="mitem" role="menuitemcheckbox" aria-checked={webOn} onClick={() => void handleToggleWeb()} style={{ height: '38px', boxSizing: 'border-box', padding: '0 14px', border: 0, borderRadius: '10px', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '14px', font: 'inherit', fontSize: '14px', color: '#e5eee9', textAlign: 'left' }}>
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#38a8f0" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /><path d="M2 12h20" /></svg>
+                        <span style={{ flex: 1 }}>Web Research</span>
+                        <span style={webOn ? onStyle : offStyle}>{webOn ? 'ON' : 'OFF'}</span>
+                      </button>
+                      <button type="button" className="mitem" role="menuitemcheckbox" aria-checked={ctxOn} onClick={() => setCtxOn((c) => !c)} style={{ height: '38px', boxSizing: 'border-box', padding: '0 14px', border: 0, borderRadius: '10px', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '14px', font: 'inherit', fontSize: '14px', color: '#e5eee9', textAlign: 'left' }}>
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#36d399" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5v14a9 3 0 0 0 18 0V5" /><path d="M3 12a9 3 0 0 0 18 0" /></svg>
+                        <span style={{ flex: 1 }}>Personal Context</span>
+                        <span style={ctxOn ? onStyle : offStyle}>{ctxOn ? 'ON' : 'OFF'}</span>
+                      </button>
+                      <button type="button" className="mitem" role="menuitem" onClick={() => void handleNewChat()} style={{ height: '38px', boxSizing: 'border-box', padding: '0 14px', border: 0, borderRadius: '10px', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '14px', font: 'inherit', fontSize: '14px', color: '#e5eee9', textAlign: 'left' }}>
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#a2e03a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                        <span style={{ flex: 1 }}>Start Fresh Chat</span>
+                      </button>
                     </div>
-                  </div>
-                );
-              })
-            )}
+                  </>
+                )}
+              </div>
+            </div>
           </div>
 
-          {/* Composer */}
-          <div className="p-3 border-t border-slate-200 bg-slate-50/70 rounded-b-2xl space-y-2">
-            {(voiceNotice || isListening || isTranscribing) && (
+          {(providerWarning || notice) && (
+            <div style={{ padding: '8px 24px 0', zIndex: 4 }}>
               <div
-                role="status"
-                className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-                  isListening
-                    ? 'bg-rose-50 border-rose-200 text-rose-800'
-                    : isTranscribing
-                    ? 'bg-amber-50 border-amber-200 text-amber-800'
-                    : 'bg-indigo-50 border-indigo-200 text-indigo-900'
-                }`}
+                style={{
+                  borderRadius: '12px',
+                  border: providerWarning ? '1px solid #594318' : '1px solid #26492b',
+                  background: providerWarning ? '#171105' : '#0a190d',
+                  color: providerWarning ? '#f3ca6b' : '#b8e63f',
+                  padding: '8px 14px',
+                  fontSize: '12.5px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
               >
-                <span className="flex items-center gap-2 flex-1 min-w-0">
-                  {isListening && <span className="w-2 h-2 rounded-full bg-rose-600 animate-ping shrink-0" />}
-                  <span className="truncate">
-                    {isTranscribing
-                      ? 'Transcribing microphone audio cleanly via Groq Whisper...'
-                      : voiceNotice || 'Microphone listening...'}
-                  </span>
-                  {isListening && (
-                    <span
-                      className="inline-flex items-center gap-1.5 ml-2 shrink-0"
-                      aria-label="Live microphone input level"
-                    >
-                      <span className="w-16 h-1.5 bg-rose-200 rounded-full overflow-hidden">
-                        <span
-                          className="block h-full bg-rose-600 transition-all duration-100"
-                          style={{ width: `${Math.max(8, micLevel)}%` }}
-                        />
-                      </span>
-                    </span>
-                  )}
-                </span>
-                {voiceNotice && !isListening && !isTranscribing && (
+                <span>{providerWarning || notice}</span>
+                {notice && !providerWarning && (
                   <button
                     type="button"
-                    onClick={() => setVoiceNotice(null)}
-                    className="text-indigo-600 hover:text-indigo-800 font-medium shrink-0"
+                    onClick={() => setNotice(null)}
+                    style={{ background: 'transparent', border: 0, color: 'inherit', cursor: 'pointer' }}
                   >
-                    Dismiss
+                    ✕
                   </button>
                 )}
               </div>
-            )}
-            <div className="flex flex-col sm:flex-row gap-2">
-              <textarea
-                rows={2}
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSendMessage();
-                  }
+            </div>
+          )}
+
+          <div
+            style={
+              empty
+                ? { flex: 1, minHeight: 0, paddingBottom: 'clamp(0px,7vh,76px)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }
+                : { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }
+            }
+          >
+            {!empty && (
+              <div
+                id="thread"
+                ref={threadRef}
+                className="scroll"
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
                 }}
-                placeholder="Ask about spending, bills, forecasts, uploaded documents, RBI/tax rules — or speak/type an expense like 'Spent 450 on Swiggy lunch today'..."
-                className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
-              />
-              <div className="flex sm:flex-col gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleSendMessage()}
-                  disabled={sending || !inputText.trim()}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center space-x-1.5"
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  width: '100%',
+                  overflowY: 'auto',
+                  WebkitMaskImage: 'linear-gradient(180deg, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%)',
+                  maskImage: 'linear-gradient(180deg, transparent 0, #000 20px, #000 calc(100% - 20px), transparent 100%)',
+                }}
+              >
+                <div style={{ width: '100%', maxWidth: '880px', margin: '0 auto', boxSizing: 'border-box', padding: '26px 28px 30px', display: 'flex', flexDirection: 'column', gap: '30px', fontSize: '15.5px', lineHeight: 1.65 }}>
+                  {msgs.map((m, idx) => {
+                    if (m.role === 'user') {
+                      return (
+                        <div
+                          key={m.id}
+                          className="msg"
+                          style={{
+                            alignSelf: 'flex-end',
+                            maxWidth: '80%',
+                            boxSizing: 'border-box',
+                            padding: '12px 18px',
+                            borderRadius: '20px 20px 6px 20px',
+                            background: '#0f1a15',
+                            border: '1px solid #1d2b24',
+                            fontSize: '15.5px',
+                            lineHeight: 1.6,
+                            color: '#f3f8f4',
+                            whiteSpace: 'pre-wrap',
+                            overflowWrap: 'anywhere',
+                          }}
+                        >
+                          {m.text}
+                        </div>
+                      );
+                    }
+
+                    const streaming = m.phase === 'streaming';
+                    const done = m.phase === 'done';
+                    const key = `m${m.id}`;
+                    const copied = copiedKey === key;
+                    const shown = done ? m.full : m.full.slice(0, m.shown);
+                    const blocks = m.phase === 'thinking' ? [] : parseMarkdownBlocks(shown, !done, m.id);
+
+                    return (
+                      <div key={m.id} className="msg" style={{ display: 'flex', gap: '14px', alignItems: 'flex-start' }}>
+                        <div style={{ marginTop: '1px' }}>
+                          <VortexOrbSmall spinning={!done} size={30} />
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                          {m.phase === 'thinking' && (
+                            <div style={{ height: '30px', display: 'flex', alignItems: 'center' }}>
+                              <span className="shimmer">Thinking…</span>
+                            </div>
+                          )}
+
+                          {blocks.map((b, bIdx) => {
+                            if (b.kind === 'text') {
+                              return (
+                                <div key={bIdx} style={b.style}>
+                                  {b.marker && <span style={b.markerStyle}>{b.marker}</span>}
+                                  <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+                                    {renderInlineSegments(b.segs)}
+                                  </span>
+                                </div>
+                              );
+                            }
+
+                            if (b.kind === 'code') {
+                              const codeCopied = copiedKey === b.key;
+                              return (
+                                <div key={bIdx} style={{ borderRadius: '14px', border: '1px solid #1b2620', background: '#060b09', overflow: 'hidden' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px 6px 16px', background: '#09110d', borderBottom: '1px solid #16211b' }}>
+                                    <span style={{ fontFamily: "'JetBrains Mono', ui-monospace, Menlo, monospace", fontSize: '11.5px', letterSpacing: '.04em', color: '#7d8a84' }}>{b.lang}</span>
+                                    <button type="button" className="act" onClick={() => copyText(b.raw, b.key)} style={{ height: '28px', boxSizing: 'border-box', padding: '0 10px', border: 0, borderRadius: '8px', background: 'transparent', color: '#7d8a84', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '7px', font: 'inherit', fontSize: '12px' }}>
+                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+                                      {codeCopied ? 'Copied' : 'Copy'}
+                                    </button>
+                                  </div>
+                                  <div className="scroll" style={{ overflowX: 'auto', padding: '14px 16px', fontFamily: "'JetBrains Mono', ui-monospace, Menlo, monospace", fontSize: '13px', lineHeight: 1.7, color: '#d5dfd9' }}>
+                                    {b.lines.map((ln, lIdx) => (
+                                      <div key={lIdx} style={{ whiteSpace: 'pre', minHeight: '1.7em' }}>
+                                        {ln.map((t, tIdx) => (
+                                          <span key={tIdx} style={t.style}>
+                                            {t.s}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            return (
+                              <div key={bIdx} className="scroll" style={{ overflowX: 'auto', borderRadius: '12px', border: '1px solid #1c2822' }}>
+                                <table style={{ width: '100%', minWidth: `${b.headers.length * 120}px`, borderCollapse: 'collapse' }}>
+                                  <thead>
+                                    <tr>
+                                      {b.headers.map((h, hIdx) => (
+                                        <th
+                                          key={hIdx}
+                                          style={{
+                                            boxSizing: 'border-box',
+                                            padding: '11px 16px',
+                                            background: '#0a120e',
+                                            fontSize: '11.5px',
+                                            fontWeight: 600,
+                                            letterSpacing: '.07em',
+                                            textTransform: 'uppercase',
+                                            textAlign: 'left',
+                                            color: '#8d9c94',
+                                          }}
+                                        >
+                                          {renderInlineSegments(h)}
+                                        </th>
+                                      ))}
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {b.rows.map((r, rIdx) => (
+                                      <tr key={rIdx}>
+                                        {r.map((cell, cIdx) => (
+                                          <td
+                                            key={cIdx}
+                                            style={{
+                                              boxSizing: 'border-box',
+                                              padding: '12px 16px',
+                                              borderTop: '1px solid #16211b',
+                                              fontSize: '14px',
+                                              lineHeight: 1.55,
+                                              color: '#dde7e0',
+                                            }}
+                                          >
+                                            {renderInlineSegments(cell)}
+                                          </td>
+                                        ))}
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            );
+                          })}
+
+                          {done && m.apiMessage?.evidence_items && m.apiMessage.evidence_items.length > 0 && (
+                            <EvidenceSection items={m.apiMessage.evidence_items} />
+                          )}
+
+                          {done && m.apiMessage?.draft_action && (
+                            <DraftActionCard
+                              messageId={m.apiMessage.id}
+                              draftAction={m.apiMessage.draft_action}
+                              accounts={accounts}
+                              onConfirmAction={handleConfirmAction}
+                              onNavigate={onNavigate}
+                            />
+                          )}
+
+                          {streaming && (
+                            <span className="pulse" aria-hidden="true" style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#b8e63f', margin: '2px 0 0 2px' }} />
+                          )}
+
+                          {done && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '2px', margin: '0 0 0 -8px' }}>
+                              <button type="button" className="act" aria-label="Copy reply" onClick={() => copyText(m.full, key)} style={{ ...ACT_BASE, color: copied ? '#b8e63f' : '#7d8a84' }}>
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+                                {copied && <span style={{ fontSize: '12px' }}>Copied</span>}
+                              </button>
+                              <button
+                                type="button"
+                                className="act"
+                                aria-label="Good response"
+                                aria-pressed={!!m.up}
+                                onClick={() =>
+                                  setMsgs((prev) =>
+                                    prev.map((x) => (x.id === m.id ? { ...x, up: !x.up, down: false } : x))
+                                  )
+                                }
+                                style={{ ...ACT_BASE, color: m.up ? '#b8e63f' : '#7d8a84' }}
+                              >
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 10v12" /><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" /></svg>
+                              </button>
+                              <button
+                                type="button"
+                                className="act"
+                                aria-label="Bad response"
+                                aria-pressed={!!m.down}
+                                onClick={() =>
+                                  setMsgs((prev) =>
+                                    prev.map((x) => (x.id === m.id ? { ...x, down: !x.down, up: false } : x))
+                                  )
+                                }
+                                style={{ ...ACT_BASE, color: m.down ? '#b8e63f' : '#7d8a84' }}
+                              >
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ transform: 'rotate(180deg)' }}><path d="M7 10v12" /><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z" /></svg>
+                              </button>
+                              <button
+                                type="button"
+                                className="act"
+                                aria-label="Read Aloud"
+                                aria-pressed={speakingMsgId === m.id}
+                                title={speakingMsgId === m.id ? 'Stop Read Aloud' : 'Read Aloud'}
+                                onClick={() => void speakText(m.full, m.id)}
+                                style={{ ...ACT_BASE, color: speakingMsgId === m.id ? '#b8e63f' : '#7d8a84' }}
+                              >
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" /></svg>
+                              </button>
+                              {idx === msgs.length - 1 && (
+                                <button type="button" className="act" aria-label="Regenerate" onClick={() => void handleRegen()} style={{ ...ACT_BASE, color: '#7d8a84' }}>
+                                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></svg>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div
+              style={
+                empty
+                  ? { margin: 'auto 0', width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }
+                  : { flex: 'none', width: '100%', boxSizing: 'border-box', padding: '0 24px clamp(12px,2vh,22px)', display: 'flex', flexDirection: 'column', alignItems: 'center' }
+              }
+            >
+              {empty && (
+                <>
+                  <VortexOrbHero />
+                  <h1 style={{ margin: 'clamp(10px, 1.9vh, 20px) 0 0', padding: '0 16px', maxWidth: '460px', textAlign: 'center', fontSize: 'clamp(20px, 2.6vh, 28px)', lineHeight: 1.25, fontWeight: 500, color: '#ffffff' }}>
+                    {`${getIstGreetingPrefix()}, ${firstName} Amigo! How can I assist you?`}
+                  </h1>
+                </>
+              )}
+
+              <div className={`composer${empty ? '' : ' cmp-chat'}`} style={composerStyle}>
+                <label
+                  htmlFor="prompt"
+                  style={
+                    empty
+                      ? { display: 'flex', alignItems: 'flex-start', gap: '14px', flex: 1, minHeight: 0, cursor: 'text' }
+                      : { display: 'flex', alignItems: 'flex-start', gap: '14px', cursor: 'text' }
+                  }
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{sending ? 'Thinking...' : 'Send'}</span>
-                </button>
-                <div className="flex gap-1.5">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#f8fcfb" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: 'none', marginTop: '2px' }}>
+                    <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+                    <path d="M20 3v4M22 5h-4" />
+                  </svg>
+                  <textarea
+                    id="prompt"
+                    ref={promptRef}
+                    rows={rows}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void sendMessageWithPrompt(draft);
+                      }
+                    }}
+                    placeholder={empty ? 'Start your request, and let Kiyora handle everything.' : 'Reply to Kiyora…'}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      background: 'transparent',
+                      border: 0,
+                      outline: 0,
+                      resize: 'none',
+                      font: 'inherit',
+                      fontSize: '15px',
+                      lineHeight: 1.5,
+                      color: '#f8fcfb',
+                      padding: 0,
+                      margin: 0,
+                      overflowY: 'auto',
+                      height: empty ? '100%' : undefined,
+                    }}
+                  />
+                </label>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
-                    onClick={handleToggleVoiceMic}
-                    disabled={isTranscribing}
-                    title={
-                      speechSupported
-                        ? 'Click to start speaking, then click Stop Mic to transcribe'
-                        : 'Microphone unsupported in this browser — type transcript manually'
-                    }
-                    className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium flex items-center space-x-1 disabled:opacity-60 ${
-                      isListening
-                        ? 'bg-rose-600 text-white border-rose-700 animate-pulse'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                    }`}
+                    className="hbtn"
+                    aria-label="Attach file"
+                    onClick={() => onNavigate('documents')}
+                    style={{ width: '53px', height: '53px', boxSizing: 'border-box', borderRadius: '50%', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#e5eee9', background: '#1b2220', border: '1px solid #2b3430' }}
                   >
-                    {isTranscribing ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>Transcribing...</span>
-                      </>
-                    ) : isListening ? (
-                      <>
-                        <MicOff className="w-3.5 h-3.5" />
-                        <span>Stop Mic</span>
-                      </>
-                    ) : (
-                      <>
-                        <Mic className="w-3.5 h-3.5" />
-                        <span>Voice</span>
-                      </>
-                    )}
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg>
                   </button>
                   <button
                     type="button"
-                    onClick={handleOpenVoiceExpenseDraft}
-                    disabled={parsingDraft || !inputText.trim()}
-                    className="px-2.5 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-medium"
+                    className="hbtn"
+                    aria-label="Open in new view"
+                    onClick={() => void handleOpenDraftExpense()}
+                    style={{ width: '53px', height: '53px', boxSizing: 'border-box', borderRadius: '50%', padding: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#e5eee9', background: '#1b2220', border: '1px solid #2b3430' }}
                   >
-                    {parsingDraft ? 'Parsing...' : 'Draft Expense'}
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11v6a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h6" /><path d="M16 4h4v4M20 4l-8 8" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    className="hbtn"
+                    aria-pressed={ctxOn}
+                    onClick={() => setCtxOn((c) => !c)}
+                    style={{ height: '53px', boxSizing: 'border-box', padding: '0 20px 0 22px', marginLeft: '1px', borderRadius: '27px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '12px', font: 'inherit', fontSize: '14px', color: '#e5eee9', background: '#1c2a23', border: ctxOn ? '1px solid #3f6a1f' : '1px solid #2b3a32' }}
+                  >
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" /><path d="M9 18h6M10 22h4" /></svg>
+                    Reasoning
+                  </button>
+                  <button
+                    type="button"
+                    className="hbtn dr"
+                    aria-pressed={webOn}
+                    onClick={() => void handleToggleWeb()}
+                    style={{ height: '53px', boxSizing: 'border-box', padding: '0 22px', borderRadius: '27px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '12px', font: 'inherit', fontSize: '14px', color: '#e5eee9', background: '#1c2a23', border: webOn ? '1px solid #3f6a1f' : '1px solid #2b3a32' }}
+                  >
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 3h20M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3M12 16v5M8 21h8" /><path d="m8 12 2.5-2.5 2 2L16 8" /></svg>
+                    Deep Research
+                  </button>
+                  <div style={{ flex: 1 }} />
+                  <button
+                    type="button"
+                    className="hbtn"
+                    aria-label={isRecording ? 'Stop Mic' : 'Dictate'}
+                    onClick={() => void handleToggleMic()}
+                    style={{
+                      width: '53px',
+                      height: '53px',
+                      boxSizing: 'border-box',
+                      borderRadius: '50%',
+                      padding: 0,
+                      marginRight: '4px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: isRecording ? '#b8e63f' : '#e5eee9',
+                      background: isRecording ? '#14230f' : '#1b2318',
+                      border: isRecording ? '1px solid #4d6b1c' : '1px solid #2b3426',
+                    }}
+                  >
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    className="hbtn"
+                    aria-label={busy ? 'Stop response' : 'Send'}
+                    onClick={() => (busy ? handleStop() : void sendMessageWithPrompt(draft))}
+                    style={{
+                      width: '53px',
+                      height: '53px',
+                      borderRadius: '50%',
+                      padding: 0,
+                      border: 0,
+                      cursor: canSend || busy ? 'pointer' : 'default',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: '#0b2a14',
+                      background: 'linear-gradient(135deg,#c5ed4a 0%,#6dde48 48%,#2fcfa4 100%)',
+                      opacity: canSend || busy ? 1 : 0.45,
+                    }}
+                  >
+                    {busy ? (
+                      <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
+                      </svg>
+                    ) : (
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3 11l19-9-9 19-2-8-8-2z" />
+                      </svg>
+                    )}
                   </button>
                 </div>
               </div>
             </div>
           </div>
         </section>
+
+        {!histCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize chat history panel"
+            title="Drag to resize history panel"
+            className={`cb-resizer${isResizingHist ? ' dragging' : ''}`}
+            onPointerDown={startHistResize}
+            style={{
+              width: '6px',
+              marginLeft: '-6px',
+              marginRight: '-6px',
+              cursor: 'col-resize',
+              borderRadius: '999px',
+              background: 'transparent',
+              zIndex: 4,
+              alignSelf: 'stretch',
+              transition: 'background-color 0.15s ease',
+            }}
+          />
+        )}
+
+        {!histCollapsed && (
+          <aside
+            className="hist"
+            aria-label="Chat history"
+            style={{
+              width: `${histWidth}px`,
+              flex: 'none',
+              boxSizing: 'border-box',
+              borderRadius: '28px',
+              border: '1px solid #1f2a22',
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+              padding: '18px 16px 0',
+              background:
+                'radial-gradient(ellipse 190px 150px at 20px 30px, rgba(68,101,90,0.45) 0%, transparent 100%), radial-gradient(ellipse 180px 150px at 110px 85px, rgba(81,107,78,0.3) 0%, transparent 100%), #07100d',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+              <h2 style={{ margin: 0, fontSize: '16px', lineHeight: '22px', fontWeight: 500, color: '#f9fff8' }}>
+                History Chat
+              </h2>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="hbtn cb-new-chat-btn"
+                  onClick={() => void handleNewChat()}
+                  style={{
+                    height: '32px',
+                    boxSizing: 'border-box',
+                    padding: '0 11px',
+                    borderRadius: '10px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    font: 'inherit',
+                    fontSize: '12px',
+                    fontWeight: 500,
+                    color: '#f8fcfb',
+                    background: '#0b1410',
+                    border: '1px solid #263628',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                  New Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleHistCollapsed}
+                  aria-label="Collapse history panel"
+                  title="Collapse history"
+                  style={{
+                    width: '30px',
+                    height: '30px',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    background: 'transparent',
+                    color: '#95a39c',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div className="scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', marginTop: '16px', paddingBottom: '18px' }}>
+              <div style={{ fontSize: '11.5px', letterSpacing: '.06em', textTransform: 'uppercase', color: '#6f7b75', marginBottom: '10px', fontWeight: 500 }}>
+                Today
+              </div>
+              {today.length > 0 ? (
+                renderHistoryList(today)
+              ) : (
+                <div style={{ fontSize: '12.5px', color: '#6f7b75', padding: '4px 0 8px' }}>
+                  No conversations today
+                </div>
+              )}
+
+              {fiveDays.length > 0 && (
+                <>
+                  <div style={{ fontSize: '11.5px', letterSpacing: '.06em', textTransform: 'uppercase', color: '#6f7b75', margin: '20px 0 10px', fontWeight: 500 }}>
+                    5 Days Ago
+                  </div>
+                  {renderHistoryList(fiveDays)}
+                </>
+              )}
+
+              {sevenDays.length > 0 && (
+                <>
+                  <div style={{ fontSize: '11.5px', letterSpacing: '.06em', textTransform: 'uppercase', color: '#6f7b75', margin: '20px 0 10px', fontWeight: 500 }}>
+                    7 Days Ago
+                  </div>
+                  {renderHistoryList(sevenDays)}
+                </>
+              )}
+            </div>
+          </aside>
+        )}
       </div>
 
-      {/* Voice Expense Confirmation Modal */}
       {voiceDraft && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Review Voice Expense Draft"
-        >
-          <form
-            onSubmit={handleConfirmVoiceExpense}
-            className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-lg w-full p-5 space-y-4"
-          >
-            <div className="flex items-start justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Review &amp; Confirm Voice Expense Draft
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Draft only — nothing has been recorded in your ledger yet.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setVoiceDraft(null)}
-                className="p-1 text-slate-400 hover:text-slate-700"
-                aria-label="Close draft modal"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
-              <span className="font-semibold">Transcript:</span> {voiceDraft.transcript}
-            </div>
-
-            {voiceDraft.missing_fields.length > 0 && (
-              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-                Please verify missing/ambiguous field(s):{' '}
-                <strong>{voiceDraft.missing_fields.join(', ')}</strong>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">Type</span>
-                <select
-                  value={draftType}
-                  onChange={(e) => setDraftType(e.target.value as 'expense' | 'income')}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
-                >
-                  <option value="expense">Expense</option>
-                  <option value="income">Income</option>
-                </select>
-              </label>
-
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">Amount (INR)</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  required
-                  value={draftAmount}
-                  onChange={(e) => setDraftAmount(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">Account</span>
-                <select
-                  required
-                  value={draftAccountId}
-                  onChange={(e) => setDraftAccountId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
-                >
-                  <option value="">Select account...</option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">Category</span>
-                <select
-                  value={draftCategoryId}
-                  onChange={(e) => setDraftCategoryId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white"
-                >
-                  <option value="">Uncategorized</option>
-                  {categories
-                    .filter((c) => c.category_type === draftType)
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">Merchant / Payee</span>
-                <input
-                  type="text"
-                  value={draftMerchant}
-                  onChange={(e) => setDraftMerchant(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="font-medium text-slate-700">Date</span>
-                <input
-                  type="date"
-                  required
-                  value={draftDate}
-                  onChange={(e) => setDraftDate(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-                />
-              </label>
-            </div>
-
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-slate-700">Description</span>
-              <input
-                type="text"
-                required
-                value={draftDescription}
-                onChange={(e) => setDraftDescription(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
-              />
-            </label>
-
-            <div className="flex justify-end space-x-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setVoiceDraft(null)}
-                className="px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingDraft}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold"
-              >
-                {savingDraft ? 'Saving...' : 'Confirm & Save Expense'}
-              </button>
-            </div>
-          </form>
-        </div>
+        <VoiceExpenseModal
+          draft={voiceDraft}
+          accounts={accounts}
+          categories={categories}
+          saving={savingExpense}
+          onClose={() => setVoiceDraft(null)}
+          onConfirm={handleConfirmVoiceExpense}
+        />
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteConv)}
+        title={`Delete "${confirmDeleteConv?.title ?? 'chat'}"?`}
+        description="This permanently removes this conversation and its saved messages from history."
+        confirmLabel="Delete Chat"
+        loading={deletingConvBusy}
+        onCancel={() => setConfirmDeleteConv(null)}
+        onConfirm={() => {
+          if (confirmDeleteConv) {
+            void handleDeleteConversation(confirmDeleteConv.id, confirmDeleteConv.title);
+          }
+        }}
+      />
     </div>
   );
 };

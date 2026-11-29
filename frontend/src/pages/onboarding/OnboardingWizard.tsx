@@ -18,6 +18,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { BankCatalogSelector } from '../../components/banking/BankCatalogSelector';
+import { OrbBadge } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { formatINR } from '../../lib/formatters';
 import { authApi } from '../../services/authApi';
@@ -506,83 +507,94 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   ];
 
   return (
-    <div className="max-w-3xl mx-auto py-8 px-4">
-      {/* Progress Stepper */}
-      <div className="mb-8">
-        <div className="flex items-center justify-between relative">
-          <div className="absolute top-1/2 left-0 right-0 h-0.5 bg-slate-200 -translate-y-1/2 z-0" />
-          <div
-            className="absolute top-1/2 left-0 h-0.5 bg-indigo-600 -translate-y-1/2 z-0 transition-all duration-300"
-            style={{ width: `${((currentStep - 1) / (steps.length - 1)) * 100}%` }}
-          />
-          {steps.map((s) => {
-            const Icon = s.icon;
-            const isDone = s.num < currentStep;
-            const isCurrent = s.num === currentStep;
-            return (
-              <div key={s.num} className="relative z-10 flex flex-col items-center">
-                <div
-                  className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-semibold border-2 transition-colors ${
-                    isDone
-                      ? 'bg-indigo-600 border-indigo-600 text-white'
-                      : isCurrent
-                      ? 'bg-white border-indigo-600 text-indigo-600 shadow-sm'
-                      : 'bg-white border-slate-300 text-slate-400'
-                  }`}
-                >
-                  {isDone ? <Check className="w-4 h-4" /> : <Icon className="w-4 h-4" />}
-                </div>
+    <div
+      className="fs-workspace min-h-[calc(100vh-4rem)] flex items-center justify-center p-4 sm:p-6"
+      style={{
+        backgroundImage:
+          'radial-gradient(700px circle at 15% 10%, rgba(54,217,138,.16), transparent 60%), radial-gradient(700px circle at 90% 90%, rgba(91,156,255,.13), transparent 60%)',
+      }}
+    >
+      <div className="w-full max-w-[680px]">
+        {/* Focused Claude Onboarding Card */}
+        <div
+          key={currentStep}
+          className="fs-panel backdrop-blur-md p-6 sm:p-8 shadow-2xl border border-[#8BEE42]/[0.22]"
+        >
+          {/* Claude Top Progress Bar */}
+          <div className="fs-bar mb-3">
+            <i
+              style={{
+                width: `${Math.round((currentStep / steps.length) * 100)}%`,
+                background: '#8BEE42',
+              }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+            <span className="text-xs text-[#68736C] font-medium">
+              Step {currentStep} of {steps.length} • {steps[currentStep - 1]?.title}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {steps.map((s) => (
                 <span
-                  className={`text-[11px] font-medium mt-1.5 hidden sm:block ${
-                    isCurrent ? 'text-indigo-700 font-semibold' : 'text-slate-500'
+                  key={s.num}
+                  title={s.title}
+                  className={`h-1.5 rounded-full transition-all duration-300 ${
+                    s.num === currentStep
+                      ? 'w-5 bg-[#8BEE42]'
+                      : s.num < currentStep
+                        ? 'w-2 bg-[#36D98A]'
+                        : 'w-2 bg-white/[0.12]'
                   }`}
-                >
-                  {s.title}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Main Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
-        {errorMessage && (
-          <div className="mb-5 p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorMessage}</span>
-          </div>
-        )}
-
-        {/* Step 1: Welcome */}
-        {currentStep === 1 && (
-          <div className="space-y-4">
-            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 font-bold text-2xl flex items-center justify-center mb-2">
-              ₹
-            </div>
-            <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-              Welcome to AI Personal Finance Manager
-            </h2>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Designed specifically for individuals in India. Configure your profile, connect a bank
-              or import statements, and activate your real-data financial dashboard.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3">
-              <div className="p-3 bg-slate-50 border border-slate-200/70 rounded-xl text-xs">
-                <div className="font-semibold text-slate-800 mb-1">🇮🇳 India-First Architecture</div>
-                <p className="text-slate-500 text-[11px]">
-                  INR defaults, Lakhs/Crores formatting, Asia/Kolkata timezone, and April–March FY.
-                </p>
-              </div>
-              <div className="p-3 bg-slate-50 border border-slate-200/70 rounded-xl text-xs">
-                <div className="font-semibold text-slate-800 mb-1">🔒 Real Data Only</div>
-                <p className="text-slate-500 text-[11px]">
-                  Strict tenant isolation and zero fabricated accounts or dummy balances.
-                </p>
-              </div>
+                />
+              ))}
             </div>
           </div>
-        )}
+
+          {errorMessage && (
+            <div className="mb-5 p-3 bg-[#FF7A7A]/10 border border-[#FF7A7A]/35 text-[#ffb4b4] text-xs rounded-xl flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-[#FF7A7A]" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
+          {/* Step 1: Welcome */}
+          {currentStep === 1 && (
+            <div className="space-y-4">
+              <div className="mb-1">
+                <OrbBadge size={52} label="FinSight AI Welcome" />
+              </div>
+              <h2 className="text-[26px] font-medium text-[#F5F7F5] tracking-[-0.03em] leading-tight">
+                {user?.full_name
+                  ? `Welcome, ${user.full_name.trim().split(/\s+/)[0]} — Welcome to AI Personal Finance Manager`
+                  : 'Welcome to AI Personal Finance Manager'}
+              </h2>
+              <p className="text-sm text-[#A0AAA4] leading-relaxed">
+                FinSight AI helps you track accounts, bills, EMIs, and subscriptions in one place,
+                understand your spending, and plan ahead. Setup takes about a minute and everything optional can be skipped.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div className="p-3.5 bg-[#0D1210] border border-white/[0.08] rounded-[14px] text-xs">
+                  <div className="font-medium text-[#F5F7F5] mb-1 flex items-center gap-2">
+                    <span className="text-[#8BEE42]">₹</span>
+                    <span>India-First Architecture</span>
+                  </div>
+                  <p className="text-[#68736C] text-[11.5px] leading-relaxed">
+                    INR defaults, Lakhs/Crores formatting, Asia/Kolkata timezone, and April–March FY.
+                  </p>
+                </div>
+                <div className="p-3.5 bg-[#0D1210] border border-white/[0.08] rounded-[14px] text-xs">
+                  <div className="font-medium text-[#F5F7F5] mb-1 flex items-center gap-2">
+                    <Check className="w-3.5 h-3.5 text-[#36D98A]" />
+                    <span>Real Data Only</span>
+                  </div>
+                  <p className="text-[#68736C] text-[11.5px] leading-relaxed">
+                    Strict tenant isolation and zero fabricated accounts or dummy balances.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
 
         {/* Step 2: Profile & Preferences */}
         {currentStep === 2 && (
@@ -790,10 +802,10 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                       setSetupMethod(m.id as SetupMethodTab);
                       setErrorMessage(null);
                     }}
-                    className={`p-2.5 rounded-xl border text-left transition-all ${
+                    className={`p-3 rounded-[14px] border text-left transition-all duration-200 ${
                       active
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        ? 'border-[#8BEE42] bg-[#8BEE42]/[0.08] text-[#F5F7F5]'
+                        : 'bg-[#0D1210] text-[#A0AAA4] border-white/[0.08] hover:border-[#8BEE42]/[0.25] hover:bg-[#17211B]'
                     }`}
                   >
                     <Icon className="w-4 h-4 mb-1" />
@@ -1125,16 +1137,16 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         {/* Step 5: Workspace Initialization & Dashboard Activation */}
         {currentStep === 5 && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-col items-center text-center gap-3 pb-2">
+              <OrbBadge size={64} label="Preparing your workspace" />
               <div>
-                <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+                <h2 className="text-[24px] font-medium text-[#F5F7F5] tracking-[-0.03em]">
                   {initStatus === 'completed' ? "You're All Set!" : 'Initializing Your Workspace'}
                 </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-[#A0AAA4] mt-1">
                   Preparing your PostgreSQL-backed personal finance workspace with your real records.
                 </p>
               </div>
-              {initBusy && <Loader2 className="w-5 h-5 animate-spin text-indigo-600 shrink-0" />}
             </div>
 
             {initError && (
@@ -1244,7 +1256,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               type="button"
               onClick={handleNext}
               disabled={isSubmitting || initBusy}
-              className="inline-flex items-center space-x-1.5 px-5 py-2.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold transition-all shadow-sm"
+              className="fs-btn-lime inline-flex items-center space-x-1.5 px-5 py-2.5 disabled:opacity-50 text-xs"
             >
               <span>
                 {currentStep === 5
@@ -1257,6 +1269,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             </button>
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

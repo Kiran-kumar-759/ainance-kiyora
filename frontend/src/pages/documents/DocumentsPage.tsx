@@ -2,17 +2,21 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  CheckCircle2,
   Download,
   Eye,
+  FileText,
   FolderOpen,
   Grid,
   List,
+  Loader2,
   Mail,
   MessageSquareWarning,
   RefreshCw,
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { documentsApi, emailIngestionApi } from '../../services/documentsApi';
 import {
@@ -27,6 +31,8 @@ import {
 } from '../../types/documents';
 import { formatDate, formatINR } from '../../lib/formatters';
 import { OcrReviewModal } from './OcrReviewModal';
+import { ConfirmDialog } from '../../components/ui/Primitives';
+import { useToast } from '../../components/ui/ToastProvider';
 
 interface DocumentsPageProps {
   onNavigate: (view: string) => void;
@@ -53,6 +59,9 @@ export const DOCUMENT_CATEGORY_OPTIONS: { id: DocumentCategory; label: string }[
 ];
 
 export const DocumentsPage: React.FC<DocumentsPageProps> = () => {
+  const { pushToast } = useToast();
+  const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<{ id: string; title: string } | null>(null);
+  const [deletingDocBusy, setDeletingDocBusy] = useState(false);
   const [tab, setTab] = useState<DocTab>('overview');
   const [overview, setOverview] = useState<DocumentOverview | null>(null);
   const [docs, setDocs] = useState<FinancialDocumentSummary[]>([]);
@@ -73,7 +82,14 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = () => {
   const [autoProcess, setAutoProcess] = useState(true);
   const [dragActive, setDragActive] = useState(false);
   const [uploadResults, setUploadResults] = useState<
-    { filename: string; status: 'uploading' | 'ok' | 'error'; message?: string; id?: string }[]
+    {
+      filename: string;
+      size?: number;
+      status: 'uploading' | 'ok' | 'error';
+      stage?: 'uploading' | 'ocr' | 'ready' | 'error';
+      message?: string;
+      id?: string;
+    }[]
   >([]);
 
   // Email & SMS Ingestion State
@@ -173,21 +189,26 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = () => {
     setError(null);
     for (const file of arr) {
       setUploadResults((prev) => [
-        { filename: file.name, status: 'uploading' },
+        { filename: file.name, size: file.size, status: 'uploading', stage: 'uploading', message: 'Uploading encrypted file...' },
         ...prev,
       ]);
       try {
         const res = await documentsApi.uploadDocument(file, uploadCategory, autoProcess);
+        const stillProcessing =
+          res.processing_status === 'queued' || res.processing_status === 'processing';
         setUploadResults((prev) =>
           prev.map((item) =>
             item.filename === file.name && item.status === 'uploading'
               ? {
                   ...item,
                   status: 'ok',
+                  stage: stillProcessing ? 'ocr' : 'ready',
                   id: res.id,
                   message: res.duplicate_flag
-                    ? 'Uploaded (duplicate SHA-256 hash flagged)'
-                    : `Uploaded (${res.processing_status})`,
+                    ? 'Duplicate SHA-256 hash flagged'
+                    : stillProcessing
+                    ? 'Running OCR extraction & field parsing...'
+                    : 'OCR ready (Review fields)',
                 }
               : item
           )
@@ -199,6 +220,7 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = () => {
               ? {
                   ...item,
                   status: 'error',
+                  stage: 'error',
                   message: err instanceof Error ? err.message : 'Upload failed',
                 }
               : item
@@ -249,13 +271,33 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = () => {
     }
   };
 
-  const handleDeleteDoc = async (docId: string) => {
+  const handleDeleteDoc = (docId: string) => {
+    const found = docs.find((d) => d.id === docId);
+    setConfirmDeleteDoc({
+      id: docId,
+      title: found?.original_filename || 'this document',
+    });
+  };
+
+  const confirmDeleteDocAction = async () => {
+    if (!confirmDeleteDoc) return;
+    const target = confirmDeleteDoc;
+    setDeletingDocBusy(true);
     try {
-      await documentsApi.deleteDocument(docId);
+      await documentsApi.deleteDocument(target.id);
+      setConfirmDeleteDoc(null);
       setBanner('Document and stored file deleted cleanly.');
       await loadAll();
+      window.dispatchEvent(new Event('fs:notifications-changed'));
+      pushToast({
+        tone: 'info',
+        title: `Deleted Document: ${target.title}`,
+        description: 'Document and private attachment removed cleanly.',
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to delete document.');
+    } finally {
+      setDeletingDocBusy(false);
     }
   };
 
@@ -760,38 +802,158 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = () => {
           </div>
 
           {uploadResults.length > 0 && (
-            <div className="space-y-2 pt-2">
-              <div className="font-bold text-gray-800">Upload Batch Status</div>
-              {uploadResults.map((r, i) => (
-                <div
-                  key={`${r.filename}-${i}`}
-                  className="p-2.5 rounded-lg border border-gray-200 flex justify-between items-center"
-                >
-                  <span className="font-medium">{r.filename}</span>
-                  <div className="flex items-center space-x-2">
-                    <span
-                      className={
-                        r.status === 'error'
-                          ? 'text-rose-600 font-semibold'
-                          : r.status === 'ok'
-                            ? 'text-emerald-700 font-semibold'
-                            : 'text-blue-600'
-                      }
-                    >
-                      {r.status === 'uploading' ? 'Uploading...' : r.message}
-                    </span>
-                    {r.id && (
-                      <button
-                        type="button"
-                        onClick={() => setReviewDocId(r.id!)}
-                        className="px-2 py-1 bg-blue-50 text-blue-700 rounded font-semibold"
-                      >
-                        Open Review
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
+            <div className="fs-panel p-5 space-y-4">
+              {(() => {
+                const activeCount = uploadResults.filter((r) => {
+                  const liveDoc = r.id ? docs.find((d) => d.id === r.id) : undefined;
+                  const liveProc =
+                    liveDoc && (liveDoc.processing_status === 'queued' || liveDoc.processing_status === 'processing');
+                  return r.status === 'uploading' || (r.stage === 'ocr' && (!liveDoc || liveProc));
+                }).length;
+                const readyCount = uploadResults.filter((r) => r.status === 'ok').length;
+                const pct = Math.round((readyCount / Math.max(1, uploadResults.length)) * 100);
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        {activeCount > 0 ? (
+                          <Loader2 className="w-4 h-4 text-[#8BEE42] animate-spin shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 text-[#36D98A] shrink-0" />
+                        )}
+                        <div>
+                          <div className="text-sm font-medium text-[#F5F7F5]">Upload Batch Status</div>
+                          <p className="text-[11px] text-[#68736C]">
+                            {activeCount > 0
+                              ? `Processing ${activeCount} file(s) through upload & OCR pipeline...`
+                              : `${readyCount} of ${uploadResults.length} document(s) processed`}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#8BEE42]/10 text-[#8BEE42] border border-[#8BEE42]/25">
+                          {pct}% complete
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setUploadResults([])}
+                          className="p-1.5 rounded-lg text-[#68736C] hover:text-[#F5F7F5] hover:bg-white/[0.06] transition-colors"
+                          aria-label="Clear batch list"
+                          title="Clear batch list"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="fs-bar">
+                      <i
+                        style={{
+                          width: `${activeCount > 0 ? Math.max(25, pct) : pct}%`,
+                          background: activeCount > 0 ? '#5B9CFF' : '#8BEE42',
+                        }}
+                      />
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {uploadResults.map((r, i) => {
+                        const liveDoc = r.id ? docs.find((d) => d.id === r.id) : undefined;
+                        const liveStatus = liveDoc?.processing_status;
+                        const isUploading = r.status === 'uploading';
+                        const isOcrRunning =
+                          !isUploading &&
+                          r.status !== 'error' &&
+                          (liveStatus === 'queued' || liveStatus === 'processing' || (r.stage === 'ocr' && !liveStatus));
+                        const isReady = r.status === 'ok' && !isOcrRunning;
+                        const sizeLabel =
+                          r.size && r.size > 0
+                            ? r.size >= 1024 * 1024
+                              ? `${(r.size / (1024 * 1024)).toFixed(1)} MB`
+                              : `${Math.max(1, Math.round(r.size / 1024))} KB`
+                            : null;
+                        const stepLabel = isUploading
+                          ? 'Step 1/3 · Uploading file to vault...'
+                          : isOcrRunning
+                          ? 'Step 2/3 · Running OCR & parsing invoice fields...'
+                          : r.status === 'error'
+                          ? r.message || 'Processing failed'
+                          : liveStatus === 'confirmed'
+                          ? 'Confirmed & indexed to ledger'
+                          : 'OCR ready (Review fields)';
+
+                        return (
+                          <div
+                            key={`${r.filename}-${i}`}
+                            className="p-3.5 rounded-xl border border-white/[0.08] bg-[#0D1210] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div className="flex items-start sm:items-center gap-3 min-w-0">
+                              <div
+                                className={`w-9 h-9 rounded-xl grid place-items-center shrink-0 border ${
+                                  r.status === 'error'
+                                    ? 'bg-[#FF7A7A]/10 border-[#FF7A7A]/30 text-[#FF7A7A]'
+                                    : isReady
+                                    ? 'bg-[#36D98A]/10 border-[#36D98A]/30 text-[#36D98A]'
+                                    : 'bg-[#5B9CFF]/10 border-[#5B9CFF]/30 text-[#5B9CFF]'
+                                }`}
+                              >
+                                {isUploading || isOcrRunning ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : r.status === 'error' ? (
+                                  <AlertTriangle className="w-4 h-4" />
+                                ) : (
+                                  <FileText className="w-4 h-4" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs font-medium text-[#F5F7F5] truncate">{r.filename}</span>
+                                  {sizeLabel && (
+                                    <span className="text-[10.5px] text-[#68736C] shrink-0">{sizeLabel}</span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 mt-1">
+                                  <span
+                                    className={`text-[11px] font-medium ${
+                                      r.status === 'error'
+                                        ? 'text-[#FF7A7A]'
+                                        : isReady
+                                        ? 'text-[#36D98A]'
+                                        : 'text-[#5B9CFF]'
+                                    }`}
+                                  >
+                                    {stepLabel}
+                                  </span>
+                                  <span className="text-[10.5px] text-[#68736C]">
+                                    {isUploading
+                                      ? 'Upload • OCR • Review'
+                                      : isOcrRunning
+                                      ? 'Uploaded ✓ • OCR running • Review'
+                                      : isReady
+                                      ? 'Uploaded ✓ • OCR ✓ • Review Ready'
+                                      : ''}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                              {r.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => setReviewDocId(r.id!)}
+                                  className="px-3 py-1.5 rounded-lg bg-[#8BEE42]/12 hover:bg-[#8BEE42]/20 border border-[#8BEE42]/30 text-[#8BEE42] text-xs font-medium transition-colors"
+                                >
+                                  Open Review
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -1072,6 +1234,16 @@ export const DocumentsPage: React.FC<DocumentsPageProps> = () => {
         documentId={reviewDocId}
         onClose={() => setReviewDocId(null)}
         onUpdated={() => void loadAll()}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteDoc)}
+        title={`Delete "${confirmDeleteDoc?.title ?? 'document'}"?`}
+        description="The uploaded file and OCR extraction record will be permanently deleted. Linked bills or transactions are preserved."
+        confirmLabel="Delete Document"
+        loading={deletingDocBusy}
+        onCancel={() => setConfirmDeleteDoc(null)}
+        onConfirm={() => void confirmDeleteDocAction()}
       />
     </div>
   );

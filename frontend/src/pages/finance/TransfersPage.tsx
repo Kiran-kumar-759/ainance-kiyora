@@ -11,12 +11,14 @@ import {
 import { financeApi } from '../../services/financeApi';
 import { FinancialAccount, FinancialTransfer } from '../../types/finance';
 import { formatINR, formatDate } from '../../lib/formatters';
+import { useToast } from '../../components/ui/ToastProvider';
 
 interface TransfersPageProps {
   onNavigate: (view: string) => void;
 }
 
 export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
+  const { pushToast } = useToast();
   const [transfers, setTransfers] = useState<FinancialTransfer[]>([]);
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -104,6 +106,12 @@ export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
       });
 
       setSuccessMessage('Transfer executed successfully!');
+      pushToast({
+        tone: 'success',
+        title: 'Transfer Executed',
+        description: `Transferred ${formatINR(amount)} on ${formatDate(transferDate)}.`,
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
       setAmount('');
       setDescription('');
       await loadData();

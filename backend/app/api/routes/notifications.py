@@ -39,6 +39,15 @@ def mark_all_notifications_read(
     return bill_service.mark_all_notifications_read(db, current_user)
 
 
+@router.delete("", summary="Clear all in-app notifications")
+def clear_notifications(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(verify_csrf),
+):
+    return bill_service.clear_notifications(db, current_user)
+
+
 @router.patch(
     "/{notification_id}/read",
     response_model=NotificationResponse,

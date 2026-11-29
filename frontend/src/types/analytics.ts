@@ -274,4 +274,6 @@ export interface TransactionNavigationFilters {
   startDate?: string;
   endDate?: string;
   source?: string;
+  sortBy?: string;
+  search?: string;
 }

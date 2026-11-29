@@ -41,9 +41,10 @@ venv.bak/
 !.env.example
 !.env.test.example
 
-# Testing and linting caches
+# Testing, linting, and local TTS model caches
 .pytest_cache/
 .ruff_cache/
+.cache/
 .coverage
 htmlcov/
 .mypy_cache/

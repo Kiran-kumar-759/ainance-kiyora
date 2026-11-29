@@ -161,6 +161,23 @@ export const assistantApi = {
       web_provider?: WebProviderId;
       include_personal_context?: boolean;
       auto_execute?: boolean;
+      workspace_context?: {
+        budgets?: Array<{ category: string; limit: number }>;
+        savings_goals?: Array<{
+          name: string;
+          saved: number;
+          target: number;
+          targetDate?: string;
+        }>;
+        insurance_policies?: Array<{
+          provider: string;
+          policyType: string;
+          premium: number;
+          frequency: string;
+          nextRenewal: string;
+          coverage: number;
+        }>;
+      };
     }
   ): Promise<AiMessage> {
     return assistantRequest<AiMessage>(

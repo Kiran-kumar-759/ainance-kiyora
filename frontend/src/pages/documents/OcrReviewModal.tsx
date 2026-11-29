@@ -7,11 +7,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Edit3,
   FileText,
   Link2,
   Plus,
   RefreshCw,
   Save,
+  ShieldCheck,
   Trash2,
   X,
   XCircle,
@@ -19,6 +21,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { documentsApi } from '../../services/documentsApi';
+import { useToast } from '../../components/ui/ToastProvider';
 import { financeApi } from '../../services/financeApi';
 import { billsApi } from '../../services/billsApi';
 import { loansApi, subscriptionsApi } from '../../services/phase6Api';
@@ -42,11 +45,14 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
   onClose,
   onUpdated,
 }) => {
+  const { pushToast } = useToast();
   const [doc, setDoc] = useState<FinancialDocumentDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmPhase, setConfirmPhase] = useState<'idle' | 'confirming' | 'just_confirmed'>('idle');
+  const [editingConfirmed, setEditingConfirmed] = useState(false);
 
   // Left preview state
   const [page, setPage] = useState(1);
@@ -93,6 +99,11 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
   const [targetId, setTargetId] = useState('');
   const [selectedAccountId, setSelectedAccountId] = useState('');
   const [rejectReason, setRejectReason] = useState('');
+
+  useEffect(() => {
+    setConfirmPhase('idle');
+    setEditingConfirmed(false);
+  }, [documentId]);
   const [showRejectBox, setShowRejectBox] = useState(false);
 
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
@@ -300,6 +311,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
   const handleConfirm = async () => {
     if (!doc || busy) return;
     setBusy(true);
+    setConfirmPhase('confirming');
     setError(null);
     try {
       // Save any pending edits first cleanly
@@ -324,9 +336,18 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
         bill_name: merchantName.trim() || undefined,
       });
       setDoc(confirmed);
-      setBanner('Document confirmed cleanly.');
+      setEditingConfirmed(false);
+      setConfirmPhase('just_confirmed');
+      setBanner('Document confirmed & verified cleanly.');
+      pushToast({
+        tone: 'success',
+        title: 'Confirmed Document',
+        description: `${merchantName.trim() || confirmed.original_filename} verified cleanly.`,
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
       onUpdated();
     } catch (e) {
+      setConfirmPhase('idle');
       setError(e instanceof Error ? e.message : 'Failed to confirm document.');
     } finally {
       setBusy(false);
@@ -508,7 +529,23 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 overflow-auto p-4 flex items-start justify-center">
+              <div className="relative flex-1 overflow-auto p-4 flex items-start justify-center">
+                {confirmPhase === 'confirming' && (
+                  <div className="absolute inset-0 z-20 bg-slate-950/75 backdrop-blur-xs flex flex-col items-center justify-center gap-3 text-emerald-300 animate-pulse">
+                    <div className="w-12 h-12 rounded-full border-2 border-emerald-400 border-t-transparent animate-spin" />
+                    <div className="text-sm font-semibold tracking-wide">Confirming &amp; Verifying Document...</div>
+                  </div>
+                )}
+                {doc?.processing_status === 'confirmed' && !editingConfirmed && !showRawText && (
+                  <div
+                    className={`pointer-events-none absolute top-6 right-6 z-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-600/95 text-white shadow-xl border border-emerald-300/60 text-xs font-bold tracking-wide transition-all duration-300 ${
+                      confirmPhase === 'just_confirmed' ? 'scale-105 ring-4 ring-emerald-400/35' : 'scale-100'
+                    }`}
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>CONFIRMED DOCUMENT</span>
+                  </div>
+                )}
                 {showRawText ? (
                   <pre className="w-full text-[11px] font-mono bg-slate-950 p-4 rounded-xl border border-slate-700 whitespace-pre-wrap text-slate-200">
                     {doc?.extraction?.raw_text || 'No raw OCR text available yet.'}
@@ -518,7 +555,11 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                     src={previewUrl}
                     alt={doc?.original_filename || 'Document preview'}
                     style={{ width: `${zoom}%` }}
-                    className="max-w-none rounded shadow-lg bg-white"
+                    className={`max-w-none rounded shadow-lg bg-white transition-all duration-300 ${
+                      doc?.processing_status === 'confirmed' && !editingConfirmed
+                        ? 'ring-2 ring-emerald-500/70'
+                        : ''
+                    }`}
                   />
                 ) : (
                   <div className="text-slate-400 text-center py-12">
@@ -530,6 +571,42 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
 
             {/* RIGHT PANEL: Extracted Data, Validation, Edits & Confirmation */}
             <div className="overflow-y-auto p-5 space-y-4 bg-white">
+              {doc?.processing_status === 'confirmed' && !editingConfirmed && (
+                <div
+                  className={`p-3.5 rounded-xl border bg-emerald-50 border-emerald-300 flex items-center justify-between gap-3 transition-all duration-300 ${
+                    confirmPhase === 'just_confirmed' ? 'ring-2 ring-emerald-400/50 scale-[1.01]' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-emerald-950 text-xs flex items-center gap-1.5">
+                        <span>Document Confirmed</span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] uppercase">
+                          Verified
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-emerald-800 truncate">
+                        {doc.confirmed_at ? `Verified on ${formatDate(doc.confirmed_at)} • ` : ''}
+                        Fields are locked cleanly. Click Edit to modify or re-confirm.
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingConfirmed(true);
+                      setConfirmPhase('idle');
+                    }}
+                    className="shrink-0 px-3 py-1.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg font-semibold inline-flex items-center gap-1 text-xs shadow-xs"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit</span>
+                  </button>
+                </div>
+              )}
               {error && (
                 <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 flex items-center space-x-2">
                   <AlertCircle className="w-4 h-4 flex-shrink-0" />
@@ -571,6 +648,12 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
               )}
 
               {/* Invoice Metadata */}
+              <fieldset
+                disabled={(doc?.processing_status === 'confirmed' && !editingConfirmed) || busy}
+                className={`space-y-4 transition-opacity duration-200 ${
+                  doc?.processing_status === 'confirmed' && !editingConfirmed ? 'opacity-80' : 'opacity-100'
+                }`}
+              >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <div className="flex justify-between items-center mb-1">
@@ -798,6 +881,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                   </div>
                 ))}
               </div>
+              </fieldset>
 
               {/* Save Edits / Confirmation Action Bar */}
               <div className="p-3.5 bg-indigo-50/50 border border-indigo-200 rounded-xl space-y-3">
@@ -877,33 +961,74 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                   </select>
                 )}
 
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleSaveEdits}
-                    className="px-3 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 rounded-lg font-semibold inline-flex items-center space-x-1"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>Save Edits</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || doc?.processing_status === 'rejected'}
-                    onClick={handleConfirm}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg font-semibold inline-flex items-center space-x-1"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Confirm Document</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowRejectBox((v) => !v)}
-                    className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-semibold inline-flex items-center space-x-1"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>Reject</span>
-                  </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {doc?.processing_status === 'confirmed' && !editingConfirmed ? (
+                    <>
+                      <span className="px-4 py-2 bg-emerald-600 text-white rounded-lg font-semibold inline-flex items-center space-x-1.5 shadow-xs">
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>Confirmed</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingConfirmed(true);
+                          setConfirmPhase('idle');
+                        }}
+                        className="px-3.5 py-2 bg-white border border-indigo-300 hover:bg-indigo-50 text-indigo-800 rounded-lg font-semibold inline-flex items-center space-x-1.5"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Edit &amp; Re-confirm</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleSaveEdits}
+                        className="px-3 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 rounded-lg font-semibold inline-flex items-center space-x-1"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Save Edits</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || doc?.processing_status === 'rejected'}
+                        onClick={handleConfirm}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg font-semibold inline-flex items-center space-x-1.5 transition-all duration-200"
+                      >
+                        {confirmPhase === 'confirming' ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {confirmPhase === 'confirming'
+                            ? 'Confirming...'
+                            : doc?.processing_status === 'confirmed'
+                              ? 'Re-confirm Document'
+                              : 'Confirm Document'}
+                        </span>
+                      </button>
+                      {doc?.processing_status === 'confirmed' && editingConfirmed && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingConfirmed(false)}
+                          className="px-3 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowRejectBox((v) => !v)}
+                        className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-semibold inline-flex items-center space-x-1"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Reject</span>
+                      </button>
+                    </>
+                  )}
                 </div>
 
                 {showRejectBox && (

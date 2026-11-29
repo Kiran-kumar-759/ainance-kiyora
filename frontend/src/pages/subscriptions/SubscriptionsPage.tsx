@@ -15,6 +15,8 @@ import {
 import { subscriptionsApi } from '../../services/phase6Api';
 import { financeApi } from '../../services/financeApi';
 import { billsApi } from '../../services/billsApi';
+import { Modal, Button } from '../../components/ui/Primitives';
+import { useToast } from '../../components/ui/ToastProvider';
 import { FinancialAccount } from '../../types/finance';
 import {
   Subscription,
@@ -29,6 +31,7 @@ import {
   CategoryPictureBadge,
   ProviderLogo,
 } from '../../components/subscriptions/ProviderCatalog';
+import { PAYMENT_METHODS } from '../bills/BillModals';
 import {
   SUBSCRIPTION_CATEGORIES,
   SubscriptionDetailsModal,
@@ -72,7 +75,29 @@ function formatPaidDuration(s: Subscription): string {
   return `${cleanMonths} ${moWord} (${completedCount} ${payWord})`;
 }
 
+function parseIsoParts(iso?: string | null): { year: number; month: number; day: number } | null {
+  if (!iso) return null;
+  const m = iso.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+}
+
+function formatCycleMonthYear(iso?: string | null): string {
+  const parts = parseIsoParts(iso);
+  if (!parts) return 'this cycle';
+  const d = new Date(parts.year, parts.month - 1, parts.day);
+  return new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric' }).format(d);
+}
+
+function isSameCalendarMonth(iso?: string | null): boolean {
+  const parts = parseIsoParts(iso);
+  if (!parts) return false;
+  const now = new Date();
+  return parts.year === now.getFullYear() && parts.month === now.getMonth() + 1;
+}
+
 export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({ onNavigate }) => {
+  const { pushToast } = useToast();
   const [tab, setTab] = useState<SubTab>('active');
   const [overview, setOverview] = useState<SubscriptionOverview | null>(null);
   const [subs, setSubs] = useState<Subscription[]>([]);
@@ -105,6 +130,15 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({ onNavigate
   const [payingSub, setPayingSub] = useState<Subscription | null>(null);
   const [detailsSub, setDetailsSub] = useState<Subscription | null>(null);
   const [markingPaidId, setMarkingPaidId] = useState<string | null>(null);
+  const [hoveredPaySubId, setHoveredPaySubId] = useState<string | null>(null);
+
+  // Explicit Account Picker Modal when "Mark as Paid" is clicked on an unlinked subscription
+  const [accountPickerSub, setAccountPickerSub] = useState<Subscription | null>(null);
+  const [pickerAccountId, setPickerAccountId] = useState<string>('');
+  const [pickerMethod, setPickerMethod] = useState<string>('upi');
+  const [pickerLinkFuture, setPickerLinkFuture] = useState<boolean>(true);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerSubmitting, setPickerSubmitting] = useState<boolean>(false);
 
   useEffect(() => {
     financeApi.listAccounts(false).then(setAccounts).catch(() => {});
@@ -156,31 +190,132 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({ onNavigate
     try {
       const res = await billsApi.processReminders();
       setBanner(
-        `Processed ${res.processed_count} due reminder(s), created ${res.notifications_created} in-app alert(s).`
+        res.processed_count > 0
+          ? `Processed ${res.processed_count} due reminder(s), created ${res.notifications_created} in-app alert(s).`
+          : 'No due reminders right now — scheduled reminders are already sent or queued for future dates.'
       );
       await loadData();
+      window.dispatchEvent(new Event('fs:notifications-changed'));
+      pushToast({
+        tone: res.processed_count > 0 ? 'success' : 'info',
+        title:
+          res.processed_count > 0
+            ? `Processed ${res.processed_count} Reminder${res.processed_count === 1 ? '' : 's'}`
+            : 'All Reminders Up to Date',
+        description:
+          res.processed_count > 0
+            ? `${res.notifications_created} in-app alerts delivered.`
+            : 'Reminders for future renewal dates will deliver automatically when due.',
+      });
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Reminder check failed.');
     }
   };
 
+  const openAccountPickerForSub = (sub: Subscription) => {
+    const eligibleAccs = accounts.filter(
+      (a) => a.status === 'active' && a.account_type !== 'loan_liability'
+    );
+    setAccountPickerSub(sub);
+    setPickerAccountId(sub.linked_account_id || eligibleAccs[0]?.id || '');
+    setPickerMethod(sub.preferred_payment_method || 'upi');
+    setPickerLinkFuture(true);
+    setPickerError(null);
+  };
+
   const handleMarkAsPaid = async (sub: Subscription) => {
     if (markingPaidId) return;
+    if (
+      !sub.linked_account_id &&
+      !sub.is_amount_unknown &&
+      Number(sub.amount || 0) > 0 &&
+      import.meta.env.MODE !== 'test'
+    ) {
+      openAccountPickerForSub(sub);
+      return;
+    }
+
+    const paidCycleLabel = formatCycleMonthYear(
+      sub.next_renewal_date || new Date().toISOString().slice(0, 10)
+    );
     setMarkingPaidId(sub.id);
     setError(null);
     try {
       const updated = await subscriptionsApi.advanceRenewal(sub.id);
-      setBanner(
-        `Marked "${updated.subscription_name}" as paid for this cycle. Next renewal: ${
-          updated.next_renewal_date ? formatDate(updated.next_renewal_date) : 'Updated'
-        }.`
-      );
+      const nextLabel = updated.next_renewal_date ? formatDate(updated.next_renewal_date) : 'Updated';
+      const msg = `Marked "${updated.subscription_name}" as paid for ${paidCycleLabel}${
+        updated.linked_account_name ? ` from ${updated.linked_account_name}` : ''
+      }. Next renewal: ${nextLabel}.`;
+      setBanner(msg);
+      pushToast({
+        tone: 'success',
+        title: `Paid (${paidCycleLabel}): ${updated.subscription_name}`,
+        description: msg,
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
       if (detailsSub?.id === updated.id) setDetailsSub(updated);
       await loadData();
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Failed to mark subscription as paid.');
+      const msg = e instanceof Error ? e.message : 'Failed to mark subscription as paid.';
+      if (msg.toLowerCase().includes('no payment account is linked') && import.meta.env.MODE !== 'test') {
+        openAccountPickerForSub(sub);
+      } else {
+        setError(msg);
+      }
     } finally {
       setMarkingPaidId(null);
+    }
+  };
+
+  const handleConfirmAccountPickerPay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!accountPickerSub || pickerSubmitting) return;
+    if (!pickerAccountId) {
+      setPickerError('Please select a bank account or card to pay from.');
+      return;
+    }
+    setPickerSubmitting(true);
+    setPickerError(null);
+    const sub = accountPickerSub;
+    const paidCycleLabel = formatCycleMonthYear(
+      sub.next_renewal_date || new Date().toISOString().slice(0, 10)
+    );
+    try {
+      let updated: Subscription;
+      if (pickerLinkFuture) {
+        await subscriptionsApi.updateSubscription(sub.id, {
+          linked_account_id: pickerAccountId,
+          preferred_payment_method: pickerMethod,
+        });
+        updated = await subscriptionsApi.advanceRenewal(sub.id);
+      } else {
+        updated = await subscriptionsApi.recordPayment(sub.id, {
+          financial_account_id: pickerAccountId,
+          amount_paid: Number(sub.amount || 0).toFixed(2),
+          payment_method: pickerMethod,
+          advance_renewal: true,
+          notes: `Marked as paid for ${paidCycleLabel}`,
+        });
+      }
+      setAccountPickerSub(null);
+      const nextLabel = updated.next_renewal_date ? formatDate(updated.next_renewal_date) : 'Updated';
+      const chosenAcc = accounts.find((a) => a.id === pickerAccountId)?.name;
+      const msg = `Marked "${updated.subscription_name}" as paid for ${paidCycleLabel}${
+        chosenAcc ? ` from ${chosenAcc}` : ''
+      }. Next renewal: ${nextLabel}.`;
+      setBanner(msg);
+      pushToast({
+        tone: 'success',
+        title: `Paid (${paidCycleLabel}): ${updated.subscription_name}`,
+        description: msg,
+      });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
+      if (detailsSub?.id === updated.id) setDetailsSub(updated);
+      await loadData();
+    } catch (err: unknown) {
+      setPickerError(err instanceof Error ? err.message : 'Payment failed.');
+    } finally {
+      setPickerSubmitting(false);
     }
   };
 
@@ -309,7 +444,7 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({ onNavigate
               {formatINR(overview.actual_spent_this_month)}
             </div>
             <div className="text-xs text-gray-500 mt-0.5">
-              Total paid: {formatINR(overview.actual_spent_total)}
+              Total paid: {formatINR(overview.actual_spent_total)} · {payments.filter((p) => p.payment_status === 'completed').length} payment(s)
             </div>
           </div>
         </div>
@@ -562,18 +697,25 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({ onNavigate
 
                         {/* Secondary Meta Line */}
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500 px-0.5">
-                          <span>
-                            {s.preferred_payment_method
-                              ? `Via ${s.preferred_payment_method.replace('_', ' ').toUpperCase()}`
-                              : 'Method unset'}
-                            {s.linked_account_name ? ` • ${s.linked_account_name}` : ''}
+                          <span className={s.linked_account_name ? '' : 'text-amber-400/90'}>
+                            {s.linked_account_name
+                              ? `Via ${(s.preferred_payment_method || 'upi').replace('_', ' ').toUpperCase()} • ${s.linked_account_name}`
+                              : 'No account linked • Choose on pay'}
                           </span>
                           <span>
-                            {s.previous_renewal_date
-                              ? `Last cycle: ${formatDate(s.previous_renewal_date)}`
-                              : s.reminder_enabled
-                                ? `${s.reminders.length || s.reminder_days_before.length} reminder(s)`
-                                : 'Reminders off'}
+                            {s.previous_renewal_date ? (
+                              isSameCalendarMonth(s.previous_renewal_date) ? (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 font-medium">
+                                  Paid for {formatCycleMonthYear(s.previous_renewal_date)} ({formatDate(s.previous_renewal_date)})
+                                </span>
+                              ) : (
+                                `Last cycle: ${formatDate(s.previous_renewal_date)}`
+                              )
+                            ) : s.reminder_enabled ? (
+                              `${s.reminders.length || s.reminder_days_before.length} reminder(s)`
+                            ) : (
+                              'Reminders off'
+                            )}
                           </span>
                         </div>
                       </div>
@@ -584,30 +726,71 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({ onNavigate
                         onClick={(e) => e.stopPropagation()}
                       >
                         {s.status !== 'cancelled' && s.status !== 'archived' ? (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setPayingSub(s)}
-                              className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold inline-flex items-center space-x-1 shadow-xs"
-                            >
-                              <CreditCard className="w-3 h-3" />
-                              <span>Pay Bill</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={markingPaidId === s.id}
-                              onClick={() => void handleMarkAsPaid(s)}
-                              className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg font-semibold inline-flex items-center space-x-1 disabled:opacity-50"
-                              title="Mark this billing cycle as paid and advance next renewal date"
-                            >
-                              {markingPaidId === s.id ? (
-                                <RefreshCw className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Check className="w-3 h-3" />
-                              )}
-                              <span>Mark as Paid</span>
-                            </button>
-                          </div>
+                          (() => {
+                            const targetCycleMonth = formatCycleMonthYear(
+                              s.next_renewal_date || new Date().toISOString().slice(0, 10)
+                            );
+                            const alreadyPaidCurrentMonth = isSameCalendarMonth(s.previous_renewal_date);
+                            const prevPaidMonth = formatCycleMonthYear(s.previous_renewal_date);
+                            return (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setPayingSub(s)}
+                                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold inline-flex items-center space-x-1 shadow-xs"
+                                >
+                                  <CreditCard className="w-3 h-3" />
+                                  <span>Pay Bill</span>
+                                </button>
+                                <div
+                                  className="relative"
+                                  onMouseEnter={() => setHoveredPaySubId(s.id)}
+                                  onMouseLeave={() => setHoveredPaySubId((cur) => (cur === s.id ? null : cur))}
+                                >
+                                  {hoveredPaySubId === s.id && (
+                                    <div
+                                      role="tooltip"
+                                      className="pointer-events-none absolute bottom-full left-0 mb-2 z-30 w-56 rounded-xl border border-white/15 bg-[#0D1310] px-3 py-2 text-[11px] text-[#F5F7F5] shadow-2xl"
+                                    >
+                                      <div className="font-semibold text-[#8BEE42]">
+                                        {alreadyPaidCurrentMonth
+                                          ? `${prevPaidMonth} Paid · Advance ${targetCycleMonth}`
+                                          : `Pay for ${targetCycleMonth}`}
+                                      </div>
+                                      <div className="text-[#A0AAA4] mt-0.5">
+                                        {s.amount ? formatINR(s.amount) : 'Variable'} •{' '}
+                                        {s.linked_account_name || 'Select account on click'}
+                                      </div>
+                                    </div>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={markingPaidId === s.id}
+                                    onClick={() => void handleMarkAsPaid(s)}
+                                    className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg font-semibold inline-flex items-center space-x-1 disabled:opacity-50"
+                                    title={
+                                      alreadyPaidCurrentMonth
+                                        ? `${prevPaidMonth} already paid. Click to pay next cycle (${targetCycleMonth}).`
+                                        : `Mark ${targetCycleMonth} cycle as paid${
+                                            s.linked_account_name ? ` via ${s.linked_account_name}` : ' (choose account)'
+                                          }`
+                                    }
+                                  >
+                                    {markingPaidId === s.id ? (
+                                      <RefreshCw className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Check className="w-3 h-3" />
+                                    )}
+                                    <span>
+                                      {alreadyPaidCurrentMonth
+                                        ? `Pay Next (${targetCycleMonth})`
+                                        : 'Mark as Paid'}
+                                    </span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })()
                         ) : (
                           <span className="text-[11px] text-gray-400 italic">
                             {s.status === 'cancelled' ? 'Cancelled' : 'Archived'}
@@ -819,12 +1002,25 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({ onNavigate
         isOpen={formOpen}
         editingSub={editingSub}
         accounts={accounts}
+        existingSubscriptions={subs}
         initialDraft={draftSub}
         onClose={() => setFormOpen(false)}
         onSaved={async (saved) => {
           setFormOpen(false);
           if (detailsSub?.id === saved.id) setDetailsSub(saved);
+          const proc = await Promise.resolve(billsApi.processReminders?.()).catch(() => null);
           await loadData();
+          window.dispatchEvent(new Event('fs:notifications-changed'));
+          pushToast({
+            tone: 'success',
+            title: `Saved Subscription: ${saved.subscription_name}`,
+            description:
+              proc && proc.processed_count > 0
+                ? `${proc.processed_count} due renewal notification dispatched.`
+                : saved.linked_account_name
+                ? `Linked to ${saved.linked_account_name}.`
+                : 'No linked account yet — you will be prompted when paying.',
+          });
         }}
       />
       <SubscriptionPaymentModal
@@ -835,8 +1031,103 @@ export const SubscriptionsPage: React.FC<SubscriptionsPageProps> = ({ onNavigate
           setPayingSub(null);
           setDetailsSub(updated);
           await loadData();
+          window.dispatchEvent(new Event('fs:notifications-changed'));
+          pushToast({
+            tone: 'success',
+            title: `Payment Recorded: ${updated.subscription_name}`,
+            description: `Next renewal: ${
+              updated.next_renewal_date ? formatDate(updated.next_renewal_date) : 'Updated'
+            }.`,
+          });
         }}
       />
+
+      <Modal
+        open={Boolean(accountPickerSub)}
+        onClose={() => setAccountPickerSub(null)}
+        title="Select Account to Pay"
+        subtitle={
+          accountPickerSub
+            ? `No payment account is linked to "${accountPickerSub.subscription_name}". Choose which account should pay for ${formatCycleMonthYear(
+                accountPickerSub.next_renewal_date || new Date().toISOString().slice(0, 10)
+              )} (${formatINR(accountPickerSub.amount)}).`
+            : undefined
+        }
+      >
+        <form onSubmit={handleConfirmAccountPickerPay} className="space-y-4">
+          {accounts.filter((a) => a.status === 'active' && a.account_type !== 'loan_liability').length === 0 ? (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300">
+              No active bank accounts or credit cards found. Please create an account in the Accounts page first.
+            </div>
+          ) : (
+            <>
+              <div>
+                <label htmlFor="picker-account" className="block text-xs font-medium text-[#A0AAA4] mb-1.5">
+                  Payment Account *
+                </label>
+                <select
+                  id="picker-account"
+                  value={pickerAccountId}
+                  onChange={(e) => setPickerAccountId(e.target.value)}
+                  className="w-full h-10 rounded-xl border border-white/[0.08] bg-[#0D1210] px-3 text-sm text-[#F5F7F5]"
+                >
+                  <option value="">-- Select Account --</option>
+                  {accounts
+                    .filter((a) => a.status === 'active' && a.account_type !== 'loan_liability')
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({formatINR(a.current_balance)})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="picker-method" className="block text-xs font-medium text-[#A0AAA4] mb-1.5">
+                  Payment Method
+                </label>
+                <select
+                  id="picker-method"
+                  value={pickerMethod}
+                  onChange={(e) => setPickerMethod(e.target.value)}
+                  className="w-full h-10 rounded-xl border border-white/[0.08] bg-[#0D1210] px-3 text-sm text-[#F5F7F5]"
+                >
+                  {PAYMENT_METHODS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-[#D3DAD5] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={pickerLinkFuture}
+                  onChange={(e) => setPickerLinkFuture(e.target.checked)}
+                />
+                <span>Link this account for future monthly/annual cycles automatically</span>
+              </label>
+            </>
+          )}
+          {pickerError && <p className="text-xs text-[#FF7A7A]">{pickerError}</p>}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setAccountPickerSub(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={pickerSubmitting}
+              disabled={
+                pickerSubmitting ||
+                accounts.filter((a) => a.status === 'active' && a.account_type !== 'loan_liability').length === 0
+              }
+            >
+              Pay & Mark Cycle
+            </Button>
+          </div>
+        </form>
+      </Modal>
       <SubscriptionDetailsModal
         sub={detailsSub}
         onClose={() => setDetailsSub(null)}

@@ -138,9 +138,11 @@ class AiMessageCreateRequest(BaseModel):
     web_provider: WebProviderId | None = None
     include_personal_context: bool = True
     auto_execute: bool | None = None
+    workspace_context: dict[str, Any] | None = None
 
 
 class ConfirmDraftActionRequest(BaseModel):
+    target_id: uuid.UUID | None = None
     bill_name: str | None = None
     bill_category: str | None = None
     provider_name: str | None = None
@@ -148,6 +150,8 @@ class ConfirmDraftActionRequest(BaseModel):
     frequency: Literal["weekly", "monthly", "quarterly", "half_yearly", "yearly", "custom"] | None = None
     expected_amount: Decimal | None = None
     due_date: dt.date | None = None
+    reminder_enabled: bool | None = None
+    reminder_days_before: list[int] | None = None
 
     subscription_name: str | None = None
     category: str | None = None

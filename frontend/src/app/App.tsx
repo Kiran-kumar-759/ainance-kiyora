@@ -83,6 +83,15 @@ const AssistantPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('../pages/settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
+const BudgetsPage = lazy(() =>
+  import('../pages/budgets/BudgetsPage').then((m) => ({ default: m.BudgetsPage }))
+);
+const GoalsPage = lazy(() =>
+  import('../pages/goals/GoalsPage').then((m) => ({ default: m.GoalsPage }))
+);
+const InsurancePage = lazy(() =>
+  import('../pages/insurance/InsurancePage').then((m) => ({ default: m.InsurancePage }))
+);
 
 const PROTECTED_VIEWS = new Set([
   'dashboard',
@@ -90,12 +99,15 @@ const PROTECTED_VIEWS = new Set([
   'transactions',
   'transfers',
   'banking',
+  'budgets',
+  'goals',
   'imports',
   'analytics',
   'reports',
   'bills',
   'subscriptions',
   'loans',
+  'insurance',
   'reminders',
   'documents',
   'integrations',
@@ -142,7 +154,7 @@ const AppContent: React.FC = () => {
     refresh,
   } = useSystemStatus();
 
-  const { user, preferences, isAuthenticated, isLoading: authLoading } = useAuth();
+  const { user, preferences, isAuthenticated, isLoading: authLoading, logout } = useAuth();
   const initialRoute = useRef(getViewFromLocation());
   const [currentView, setCurrentView] = useState<string>(initialRoute.current.view);
   const [tokenParam, setTokenParam] = useState<string>(initialRoute.current.token);
@@ -263,6 +275,10 @@ const AppContent: React.FC = () => {
         return <TransfersPage onNavigate={handleNavigate} />;
       case 'banking':
         return <BankingPage onNavigate={handleNavigate} />;
+      case 'budgets':
+        return <BudgetsPage onNavigate={handleNavigate} />;
+      case 'goals':
+        return <GoalsPage />;
       case 'imports':
         return <ImportsPage onNavigate={handleNavigate} />;
       case 'analytics':
@@ -275,6 +291,8 @@ const AppContent: React.FC = () => {
         return <SubscriptionsPage onNavigate={handleNavigate} />;
       case 'loans':
         return <LoansPage onNavigate={handleNavigate} />;
+      case 'insurance':
+        return <InsurancePage />;
       case 'reminders':
         return <RemindersPage onNavigate={handleNavigate} />;
       case 'documents':
@@ -286,7 +304,17 @@ const AppContent: React.FC = () => {
       case 'forecasting':
         return <ForecastingPage onNavigate={handleNavigate} />;
       case 'assistant':
-        return <AssistantPage onNavigate={handleNavigate} />;
+        return (
+          <AssistantPage
+            onNavigate={handleNavigate}
+            userName={user?.full_name}
+            userEmail={user?.email}
+            onLogout={async () => {
+              await logout();
+              handleNavigate('login');
+            }}
+          />
+        );
       case 'settings':
         return <SettingsPage onNavigate={handleNavigate} />;
       case 'login':
@@ -349,7 +377,7 @@ const AppContent: React.FC = () => {
     }
   };
 
-  // Full-bleed Landing and Standalone Auth Screens without AppShell chrome
+  // Full-bleed Landing and Auth views without AppShell chrome
   if (PUBLIC_STANDALONE_VIEWS.has(currentView)) {
     return (
       <div className="min-h-screen bg-slate-50">

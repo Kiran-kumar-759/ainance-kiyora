@@ -39,20 +39,20 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const toneConfig: Record<ToastTone, { icon: React.ReactNode; classes: string }> = {
     success: {
-      icon: <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />,
-      classes: 'border-emerald-200 bg-white/95 text-slate-900',
+      icon: <CheckCircle2 className="w-4 h-4 text-[#36D98A] shrink-0" />,
+      classes: 'border-[#8BEE42]/30 bg-[#17211B]/95 text-[#F5F7F5]',
     },
     error: {
-      icon: <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />,
-      classes: 'border-rose-200 bg-white/95 text-slate-900',
+      icon: <AlertCircle className="w-4 h-4 text-[#FF7A7A] shrink-0" />,
+      classes: 'border-[#FF7A7A]/35 bg-[#1a1213]/95 text-[#F5F7F5]',
     },
     warning: {
-      icon: <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />,
-      classes: 'border-amber-200 bg-white/95 text-slate-900',
+      icon: <AlertTriangle className="w-4 h-4 text-[#f5c36b] shrink-0" />,
+      classes: 'border-amber-400/35 bg-[#19160e]/95 text-[#F5F7F5]',
     },
     info: {
-      icon: <Info className="w-4 h-4 text-indigo-600 shrink-0" />,
-      classes: 'border-indigo-200 bg-white/95 text-slate-900',
+      icon: <Info className="w-4 h-4 text-[#5B9CFF] shrink-0" />,
+      classes: 'border-[#5B9CFF]/35 bg-[#121922]/95 text-[#F5F7F5]',
     },
   };
 
@@ -62,28 +62,28 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       <div
         aria-live="polite"
         aria-label="Notifications"
-        className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"
+        className="fixed bottom-5 right-5 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"
       >
         {toasts.map((toast) => {
           const cfg = toneConfig[toast.tone];
           return (
             <div
               key={toast.id}
-              className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-3 shadow-elevated backdrop-blur-md animate-slideUp ${cfg.classes}`}
+              className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-4 py-3 shadow-2xl backdrop-blur-md animate-slideUp ${cfg.classes}`}
               role="status"
             >
               <div className="mt-0.5">{cfg.icon}</div>
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold text-slate-900">{toast.title}</p>
+                <p className="text-xs font-semibold text-[#F5F7F5]">{toast.title}</p>
                 {toast.description && (
-                  <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">{toast.description}</p>
+                  <p className="text-[11px] text-[#A0AAA4] mt-0.5 leading-snug">{toast.description}</p>
                 )}
               </div>
               <button
                 type="button"
                 onClick={() => dismissToast(toast.id)}
                 aria-label="Dismiss notification"
-                className="text-slate-400 hover:text-slate-700 p-0.5 rounded transition-colors"
+                className="text-[#68736C] hover:text-[#F5F7F5] p-0.5 rounded transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
               </button>

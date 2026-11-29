@@ -570,6 +570,7 @@ export const LoanPaymentModal: React.FC<LoanPaymentModalProps> = ({
         notes: notes.trim() || undefined,
         idempotency_key: idemKey,
       });
+      window.dispatchEvent(new Event('fs:notifications-changed'));
       onRecorded(updated);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to record loan payment.');

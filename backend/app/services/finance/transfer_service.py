@@ -5,8 +5,10 @@ from decimal import Decimal
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.models.bills import Notification
 from app.models.finance import FinancialTransaction, FinancialTransfer
 from app.models.user import User
+from app.repositories.bills.bill_repository import BillRepository
 from app.repositories.finance.account_repository import AccountRepository
 from app.repositories.finance.transaction_repository import TransactionRepository
 from app.repositories.finance.transfer_repository import TransferRepository
@@ -163,6 +165,20 @@ class TransferService:
                 entry_date=req.transfer_date,
                 description=transfer_desc,
                 currency=source_acc.currency,
+            )
+
+            BillRepository().create_notification(
+                db,
+                Notification(
+                    user_id=user.id,
+                    title=f"Transfer Completed: {source_acc.name} → {dest_acc.name}",
+                    message=(
+                        f"Transferred ₹{req.amount:,.2f} from {source_acc.name} to "
+                        f"{dest_acc.name} on {req.transfer_date.strftime('%d/%m/%Y')}."
+                    ),
+                    notification_type="transfer_completed",
+                    dedupe_key=f"transfer:{transfer.id}",
+                ),
             )
 
             db.commit()
