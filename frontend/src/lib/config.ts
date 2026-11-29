@@ -1,13 +1,14 @@
 function resolveApiBaseUrl(): string {
   const configured = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').trim();
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && import.meta.env.MODE !== 'test') {
     const browserHost = window.location.hostname;
     const isBrowserLoopback =
       browserHost === 'localhost' || browserHost === '127.0.0.1' || browserHost === '::1';
     const pointsToLocalApi =
       configured.includes('127.0.0.1') || configured.includes('localhost');
-    // When accessed from a mobile device over LAN dev server, use same-origin Vite /api proxy
-    if (!isBrowserLoopback && pointsToLocalApi) {
+    // Use same-origin Vite /api proxy across localhost, 127.0.0.1, and LAN IPs
+    // so SameSite=lax auth & CSRF cookies are never split across hostnames.
+    if (pointsToLocalApi && (window.location.port === '5173' || !isBrowserLoopback)) {
       return '';
     }
   }
