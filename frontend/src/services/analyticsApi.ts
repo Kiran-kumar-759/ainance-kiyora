@@ -1,5 +1,5 @@
 import { config } from '../lib/config';
-import { extractApiErrorMessage } from './authApi';
+import { readResponseErrorMessage } from './authApi';
 import {
   AccountAnalyticsDetailResponse,
   AccountAnalyticsListResponse,
@@ -50,13 +50,7 @@ async function analyticsGet<T>(endpoint: string, params: Record<string, string |
   });
 
   if (!response.ok) {
-    let data: unknown = null;
-    try {
-      data = await response.json();
-    } catch {
-      data = await response.text();
-    }
-    throw new Error(extractApiErrorMessage(data, response.status));
+    throw new Error(await readResponseErrorMessage(response));
   }
 
   return (await response.json()) as T;
@@ -192,13 +186,7 @@ export const analyticsApi = {
       credentials: 'include',
     });
     if (!response.ok) {
-      let data: unknown = null;
-      try {
-        data = await response.json();
-      } catch {
-        data = await response.text();
-      }
-      throw new Error(extractApiErrorMessage(data, response.status));
+      throw new Error(await readResponseErrorMessage(response));
     }
     const disposition = response.headers.get('Content-Disposition') || '';
     const match = disposition.match(/filename="?([^"]+)"?/i);

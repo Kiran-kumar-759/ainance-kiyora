@@ -160,6 +160,13 @@ class PrivateDocumentStorage:
         target.write_bytes(data)
         return str(rel_path)
 
+    def exists(self, storage_key: str) -> bool:
+        try:
+            target = self._resolve_safe_path(storage_key)
+        except ValueError:
+            return False
+        return target.exists() and target.is_file()
+
     def read_bytes(self, storage_key: str) -> bytes:
         target = self._resolve_safe_path(storage_key)
         if not target.exists() or not target.is_file():

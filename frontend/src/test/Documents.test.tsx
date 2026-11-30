@@ -323,4 +323,22 @@ describe('Phase 7 Documents, OCR Review, Email & SMS Ingestion Frontend', () => 
       expect(documentsApi.processDocument).toHaveBeenCalledWith('doc-1');
     });
   });
+
+  it('parses non-JSON 502 error responses without body-stream-already-read errors', async () => {
+    const { readResponseErrorMessage } = await import('../services/authApi');
+    const htmlResp = new Response('<html><body>502 Bad Gateway</body></html>', {
+      status: 502,
+      headers: { 'Content-Type': 'text/html' },
+    });
+    const htmlMsg = await readResponseErrorMessage(htmlResp);
+    expect(htmlMsg).toContain('Server returned HTTP 502');
+    expect(htmlMsg).not.toContain('already read');
+
+    const jsonResp = new Response(JSON.stringify({ detail: 'File missing on server storage.' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const jsonMsg = await readResponseErrorMessage(jsonResp);
+    expect(jsonMsg).toBe('File missing on server storage.');
+  });
 });

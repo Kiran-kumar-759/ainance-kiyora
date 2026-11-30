@@ -35,8 +35,13 @@ class DocumentOcrWorker:
     def __init__(self):
         self._repo = DocumentRepository()
         self._storage = PrivateDocumentStorage()
+        max_workers = (
+            1
+            if settings.ENVIRONMENT.lower() == "production"
+            else max(1, settings.OCR_WORKER_MAX_CONCURRENT)
+        )
         self._executor = ThreadPoolExecutor(
-            max_workers=max(1, settings.OCR_WORKER_MAX_CONCURRENT),
+            max_workers=max_workers,
             thread_name_prefix="ocr-worker",
         )
         self._task: asyncio.Task | None = None
@@ -268,6 +273,50 @@ class DocumentOcrWorker:
             except TimeoutError:
                 pass
 
+    def recover_orphaned_jobs(self, db: Session) -> int:
+        """
+        Immediately recovers OCR jobs left stuck in 'processing' if an earlier
+        process crashed or restarted, failing cleanly if ephemeral storage was wiped.
+        """
+        now = dt.datetime.now(dt.UTC)
+        orphaned = db.execute(
+            select(DocumentProcessingJob)
+            .where(DocumentProcessingJob.status == "processing")
+            .with_for_update(skip_locked=True)
+        ).scalars().all()
+        recovered = 0
+        for job in orphaned:
+            doc = db.execute(
+                select(FinancialDocument).where(FinancialDocument.id == job.document_id)
+            ).scalar_one_or_none()
+            has_file = bool(doc and self._storage.exists(doc.storage_key))
+            if has_file and job.attempt_count < job.max_attempts:
+                job.status = "queued"
+                job.next_retry_at = now
+                job.error_message = "Re-queued after server restart."
+                if doc:
+                    doc.ocr_status = "queued"
+                    doc.processing_status = "queued"
+                    db.add(doc)
+            else:
+                job.status = "failed"
+                job.completed_at = now
+                job.error_message = (
+                    "Uploaded document file is no longer on server storage "
+                    "(ephemeral disk reset). Please re-upload the document."
+                    if not has_file
+                    else "OCR worker restarted after exceeding max attempts."
+                )
+                if doc:
+                    doc.ocr_status = "failed"
+                    doc.processing_status = "failed"
+                    db.add(doc)
+            db.add(job)
+            recovered += 1
+        if recovered:
+            db.commit()
+        return recovered
+
     def start(self) -> None:
         if (
             not settings.OCR_WORKER_ENABLED
@@ -275,6 +324,16 @@ class DocumentOcrWorker:
             or self._task is not None
         ):
             return
+        try:
+            db = SessionLocal()
+            try:
+                recovered = self.recover_orphaned_jobs(db)
+                if recovered:
+                    logger.info("Recovered %s orphaned OCR job(s) on startup.", recovered)
+            finally:
+                db.close()
+        except Exception as exc:
+            logger.warning("Could not recover orphaned OCR jobs on startup: %s", exc)
         self._stop_event.clear()
         self._task = asyncio.create_task(self._loop())
 

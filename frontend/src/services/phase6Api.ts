@@ -1,9 +1,9 @@
 import { config } from '../lib/config';
 import {
-  extractApiErrorMessage,
   fetchCsrfToken,
   getCsrfFromCookie,
   isValidCsrfToken,
+  readResponseErrorMessage,
 } from './authApi';
 import {
   EmiCalculatorResult,
@@ -59,13 +59,7 @@ async function phase6Request<T>(endpoint: string, options: RequestInit = {}): Pr
   }
 
   if (!response.ok) {
-    let data: unknown = null;
-    try {
-      data = await response.json();
-    } catch {
-      data = await response.text();
-    }
-    throw new Error(extractApiErrorMessage(data, response.status));
+    throw new Error(await readResponseErrorMessage(response));
   }
 
   if (response.status === 204) return {} as T;

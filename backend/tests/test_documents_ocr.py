@@ -540,3 +540,44 @@ def test_real_ocr_pipeline_gst_extraction_validation_retry_and_human_confirmatio
         assert job3.next_retry_at is not None
     finally:
         db3.close()
+
+    # Low-memory preprocessing cap check (prevents OOM on 512MB hosts)
+    import numpy as np
+
+    from app.services.documents.ocr_engine import preprocess_image_for_ocr
+
+    big_img = np.full((2400, 1800, 3), 255, dtype=np.uint8)
+    resized = preprocess_image_for_ocr(big_img)
+    assert max(resized.shape[:2]) <= 1280
+
+    # Orphaned processing job recovery on worker startup (clears stuck PROCESSING status)
+    up4 = tc.post(
+        "/api/v1/documents/upload",
+        headers=headers,
+        files={"file": ("orphan_doc.pdf", pdf_bytes, "application/pdf")},
+        data={"document_category": "other", "auto_process": "true"},
+    )
+    doc4_id = up4.json()["id"]
+    db4 = TestingSessionLocal()
+    try:
+        doc4 = db4.execute(
+            select(FinancialDocument).where(FinancialDocument.id == uuid.UUID(doc4_id))
+        ).scalar_one()
+        job4 = db4.execute(
+            select(DocumentProcessingJob).where(DocumentProcessingJob.document_id == doc4.id)
+        ).scalar_one()
+        doc4.ocr_status = "processing"
+        doc4.processing_status = "processing"
+        job4.status = "processing"
+        PrivateDocumentStorage().delete(doc4.storage_key)
+        db4.commit()
+
+        recovered = document_ocr_worker.recover_orphaned_jobs(db4)
+        assert recovered >= 1
+        db4.refresh(doc4)
+        db4.refresh(job4)
+        assert job4.status == "failed"
+        assert doc4.ocr_status == "failed"
+        assert doc4.processing_status == "failed"
+    finally:
+        db4.close()

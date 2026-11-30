@@ -349,6 +349,23 @@ class DocumentService:
         doc = self.repo.get_by_id(db, doc_id, user.id)
         if not doc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found.")
+        if not self.storage.exists(doc.storage_key):
+            active = self.repo.get_active_job(db, doc.id, "ocr_extract")
+            if active:
+                active.status = "failed"
+                active.error_message = (
+                    "Stored document file is no longer present on server storage. Please re-upload."
+                )
+                active.completed_at = dt.datetime.now(dt.UTC)
+                db.add(active)
+            doc.processing_status = "failed"
+            doc.ocr_status = "failed"
+            db.add(doc)
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Original document file is missing on server storage (ephemeral disk reset). Please re-upload the document.",
+            )
         active = self.repo.get_active_job(db, doc.id, "ocr_extract")
         if active:
             return (

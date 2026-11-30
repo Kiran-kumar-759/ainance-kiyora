@@ -192,8 +192,8 @@ class DocumentRepository:
         self, db: Session, *, worker_id: str, limit: int = 2
     ) -> list[DocumentProcessingJob]:
         now = dt.datetime.now(dt.UTC)
-        # Recover jobs stuck in 'processing' for >10 minutes (worker crash recovery)
-        stale_cutoff = now - dt.timedelta(minutes=10)
+        # Recover jobs stuck in 'processing' for >3 minutes (worker crash recovery)
+        stale_cutoff = now - dt.timedelta(minutes=3)
         stale = db.execute(
             select(DocumentProcessingJob)
             .where(
@@ -203,14 +203,25 @@ class DocumentRepository:
             .with_for_update(skip_locked=True)
         ).scalars().all()
         for s_job in stale:
+            s_doc = db.execute(
+                select(FinancialDocument).where(FinancialDocument.id == s_job.document_id)
+            ).scalar_one_or_none()
             if s_job.attempt_count < s_job.max_attempts:
                 s_job.status = "queued"
                 s_job.next_retry_at = now
+                if s_doc:
+                    s_doc.ocr_status = "queued"
+                    s_doc.processing_status = "queued"
+                    db.add(s_doc)
                 db.add(s_job)
             else:
                 s_job.status = "failed"
                 s_job.error_message = "Worker timeout recovery exceeded max attempts."
                 s_job.completed_at = now
+                if s_doc:
+                    s_doc.ocr_status = "failed"
+                    s_doc.processing_status = "failed"
+                    db.add(s_doc)
                 db.add(s_job)
 
         stmt = (

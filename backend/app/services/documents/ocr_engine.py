@@ -1,3 +1,4 @@
+import gc
 import io
 import logging
 import threading
@@ -73,7 +74,20 @@ class RapidOcrProvider(OcrProvider):
                 if self._engine is None:
                     from rapidocr import RapidOCR
 
-                    self._engine = RapidOCR()
+                    low_mem_params = {
+                        "Global.use_cls": False,
+                        "Global.max_side_len": 1280,
+                        "Det.limit_side_len": 960,
+                        "Rec.rec_batch_num": 1,
+                        "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+                        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+                        "EngineConfig.onnxruntime.enable_cpu_mem_arena": False,
+                        "EngineConfig.onnxruntime.enable_mem_pattern": False,
+                    }
+                    try:
+                        self._engine = RapidOCR(params=low_mem_params)
+                    except TypeError:
+                        self._engine = RapidOCR()
         return self._engine
 
     def recognize_image_array(self, image_bgr: np.ndarray) -> list[OcrLineItem]:
@@ -153,6 +167,7 @@ class PaddleOcrNativeProvider(OcrProvider):
 
 
 _PROVIDER_LOCK = threading.Lock()
+_OCR_INFER_LOCK = threading.Lock()
 _CACHED_PROVIDER: OcrProvider | None = None
 
 
@@ -245,15 +260,15 @@ def preprocess_image_for_ocr(image_bgr: np.ndarray) -> np.ndarray:
 
     h, w = image_bgr.shape[:2]
     max_dim = max(h, w)
-    if max_dim < 1000:
-        scale = min(2.5, 1400.0 / max(1, max_dim))
+    if max_dim < 700:
+        scale = min(2.0, 1000.0 / max(1, max_dim))
         image_bgr = cv2.resize(
             image_bgr,
             (int(w * scale), int(h * scale)),
             interpolation=cv2.INTER_CUBIC,
         )
-    elif max_dim > 2600:
-        scale = 2400.0 / max_dim
+    elif max_dim > 1280:
+        scale = 1280.0 / max_dim
         image_bgr = cv2.resize(
             image_bgr,
             (int(w * scale), int(h * scale)),
@@ -349,10 +364,16 @@ def extract_document_text(
                     )
                 else:
                     used_ocr_any = True
-                    pix = page.get_pixmap(matrix=pymupdf.Matrix(200 / 72.0, 200 / 72.0), alpha=False)
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(144 / 72.0, 144 / 72.0), alpha=False)
                     bgr = _decode_image_bytes_to_bgr(pix.tobytes("png"))
+                    del pix
                     pre = preprocess_image_for_ocr(bgr)
-                    lines = merge_ocr_lines_by_row(ocr.recognize_image_array(pre))
+                    del bgr
+                    with _OCR_INFER_LOCK:
+                        raw_lines_ocr = ocr.recognize_image_array(pre)
+                    del pre
+                    gc.collect()
+                    lines = merge_ocr_lines_by_row(raw_lines_ocr)
                     text_joined = "\n".join(ln.text for ln in lines)
                     avg_c = (
                         sum(ln.confidence for ln in lines) / len(lines) if lines else 0.0
@@ -379,7 +400,12 @@ def extract_document_text(
     else:
         bgr = _decode_image_bytes_to_bgr(data)
         pre = preprocess_image_for_ocr(bgr)
-        lines = merge_ocr_lines_by_row(ocr.recognize_image_array(pre))
+        del bgr
+        with _OCR_INFER_LOCK:
+            raw_lines_ocr = ocr.recognize_image_array(pre)
+        del pre
+        gc.collect()
+        lines = merge_ocr_lines_by_row(raw_lines_ocr)
         text_joined = "\n".join(ln.text for ln in lines)
         avg_c = sum(ln.confidence for ln in lines) / len(lines) if lines else 0.0
         pages_out.append(

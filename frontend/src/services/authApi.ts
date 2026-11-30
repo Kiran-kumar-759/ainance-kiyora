@@ -62,7 +62,31 @@ export async function fetchCsrfToken(forceRefresh = false): Promise<string> {
   return '';
 }
 
+export async function readResponseErrorMessage(response: Response): Promise<string> {
+  let data: unknown = null;
+  try {
+    const rawText = await response.text();
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = rawText;
+      }
+    }
+  } catch {
+    // Ignore body read error
+  }
+  return extractApiErrorMessage(data, response.status);
+}
+
 export function extractApiErrorMessage(data: unknown, status: number): string {
+  if (typeof data === 'string' && data.trim()) {
+    const trimmed = data.trim();
+    if (trimmed.startsWith('<') || trimmed.toLowerCase().includes('<!doctype')) {
+      return `Server returned HTTP ${status}. The backend may be restarting — please wait a few seconds and retry.`;
+    }
+    return trimmed.slice(0, 300);
+  }
   if (data && typeof data === 'object') {
     if ('detail' in data) {
       const detail = (data as { detail: unknown }).detail;
