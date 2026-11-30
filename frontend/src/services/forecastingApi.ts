@@ -1,9 +1,9 @@
 import { config } from '../lib/config';
 import {
-  extractApiErrorMessage,
   fetchCsrfToken,
   getCsrfFromCookie,
   isValidCsrfToken,
+  readResponseErrorMessage,
 } from './authApi';
 import {
   ForecastEvaluation,
@@ -74,13 +74,7 @@ async function forecastRequest<T>(
   }
 
   if (!response.ok) {
-    let errData: unknown = null;
-    try {
-      errData = await response.json();
-    } catch {
-      errData = await response.text().catch(() => null);
-    }
-    throw new Error(extractApiErrorMessage(errData, response.status));
+    throw new Error(await readResponseErrorMessage(response));
   }
 
   if (response.status === 204) return undefined as T;

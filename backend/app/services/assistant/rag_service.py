@@ -2,8 +2,6 @@ import hashlib
 import re
 import uuid
 
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -186,6 +184,9 @@ def retrieve_personal_documents(
 
     docs_texts = [f"{c.source_title} {c.content}" for c in chunks]
     try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.metrics.pairwise import cosine_similarity
+
         vec = TfidfVectorizer(ngram_range=(1, 2), stop_words="english")
         mat = vec.fit_transform(docs_texts + [query])
         sims = cosine_similarity(mat[-1:], mat[:-1])[0]

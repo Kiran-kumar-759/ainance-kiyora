@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import base64
 import datetime as dt
 import email.utils
@@ -5,16 +7,23 @@ import html
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
-from google.auth.transport.requests import Request as GoogleAuthRequest
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import Flow
-from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
 
 from app.core.config import settings
+
+if TYPE_CHECKING:
+    from google.oauth2.credentials import Credentials
+
+
+def __getattr__(name: str) -> Any:
+    if name == "Flow":
+        from google_auth_oauthlib.flow import Flow
+
+        globals()["Flow"] = Flow
+        return Flow
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclass
@@ -143,7 +152,9 @@ class GmailApiAdapter(EmailProviderAdapter):
         redirect_uri: str,
         code_verifier: str | None = None,
     ) -> str:
-        flow = Flow.from_client_config(
+        flow_cls = globals().get("Flow") or __getattr__("Flow")
+
+        flow = flow_cls.from_client_config(
             self._client_config(redirect_uri),
             scopes=list(settings.GMAIL_SCOPES),
             redirect_uri=redirect_uri,
@@ -165,7 +176,9 @@ class GmailApiAdapter(EmailProviderAdapter):
         redirect_uri: str,
         code_verifier: str | None = None,
     ) -> OAuthTokenBundle:
-        flow = Flow.from_client_config(
+        flow_cls = globals().get("Flow") or __getattr__("Flow")
+
+        flow = flow_cls.from_client_config(
             self._client_config(redirect_uri),
             scopes=list(settings.GMAIL_SCOPES),
             redirect_uri=redirect_uri,
@@ -189,6 +202,8 @@ class GmailApiAdapter(EmailProviderAdapter):
         )
 
     def _credentials(self, access_token: str | None, refresh_token: str | None) -> Credentials:
+        from google.oauth2.credentials import Credentials
+
         return Credentials(
             token=access_token,
             refresh_token=refresh_token,
@@ -199,11 +214,15 @@ class GmailApiAdapter(EmailProviderAdapter):
         )
 
     def _fetch_profile_email(self, creds: Credentials) -> str | None:
+        from googleapiclient.discovery import build
+
         service = build("gmail", "v1", credentials=creds, cache_discovery=False)
         profile = service.users().getProfile(userId="me").execute()
         return profile.get("emailAddress")
 
     def refresh_tokens(self, *, access_token: str | None, refresh_token: str) -> OAuthTokenBundle:
+        from google.auth.transport.requests import Request as GoogleAuthRequest
+
         creds = self._credentials(access_token, refresh_token)
         creds.refresh(GoogleAuthRequest())
         exp = (
@@ -239,6 +258,9 @@ class GmailApiAdapter(EmailProviderAdapter):
         max_results: int,
         last_history_id: str | None = None,
     ) -> EmailSyncFetchResult:
+        from googleapiclient.discovery import build
+        from googleapiclient.errors import HttpError
+
         service = build(
             "gmail",
             "v1",
@@ -291,6 +313,8 @@ class GmailApiAdapter(EmailProviderAdapter):
     def fetch_message(
         self, *, access_token: str, refresh_token: str | None, message_id: str
     ) -> FetchedEmailMessage:
+        from googleapiclient.discovery import build
+
         service = build(
             "gmail",
             "v1",
@@ -364,6 +388,8 @@ class GmailApiAdapter(EmailProviderAdapter):
         message_id: str,
         attachment_id: str,
     ) -> bytes:
+        from googleapiclient.discovery import build
+
         service = build(
             "gmail",
             "v1",

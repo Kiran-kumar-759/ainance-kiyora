@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import base64
 import datetime as dt
 import io
@@ -5,21 +7,13 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
-import joblib
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (
-    accuracy_score,
-    confusion_matrix,
-    f1_score,
-    precision_score,
-    recall_score,
-)
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import Pipeline
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+if TYPE_CHECKING:
+    from sklearn.pipeline import Pipeline
 
 from app.models.finance import FinancialTransaction
 from app.models.intelligence import AiModelMetadata, MerchantIdentity, TransactionCategorization
@@ -168,6 +162,15 @@ def train_and_evaluate_user_classifier(
 
     eval_notes: str
     if can_split:
+        from sklearn.metrics import (
+            accuracy_score,
+            confusion_matrix,
+            f1_score,
+            precision_score,
+            recall_score,
+        )
+        from sklearn.model_selection import train_test_split
+
         x_train, x_test, y_train, y_test = train_test_split(
             texts,
             labels,
@@ -214,6 +217,8 @@ def train_and_evaluate_user_classifier(
             "more samples per category needed for holdout evaluation split."
         )
 
+    import joblib
+
     final_pipe = _build_pipeline()
     final_pipe.fit(texts, labels)
     buf = io.BytesIO()
@@ -228,6 +233,10 @@ def train_and_evaluate_user_classifier(
 
 
 def _build_pipeline() -> Pipeline:
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import Pipeline
+
     return Pipeline(
         [
             (
@@ -255,6 +264,8 @@ def load_user_pipeline(meta: AiModelMetadata | None) -> Pipeline | None:
     if not meta or meta.status != "trained" or not meta.serialized_pipeline_b64:
         return None
     try:
+        import joblib
+
         raw = base64.b64decode(meta.serialized_pipeline_b64.encode("ascii"))
         return joblib.load(io.BytesIO(raw))
     except Exception:

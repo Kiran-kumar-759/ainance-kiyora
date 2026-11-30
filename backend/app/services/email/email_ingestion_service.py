@@ -6,7 +6,6 @@ from decimal import Decimal
 from pathlib import Path
 
 from fastapi import HTTPException, status
-from googleapiclient.errors import HttpError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -628,7 +627,9 @@ class EmailIngestionService:
             db.refresh(sync_run)
             return EmailSyncHistoryResponse.model_validate(sync_run)
 
-        except HttpError as g_exc:
+        except Exception as g_exc:
+            if type(g_exc).__name__ != "HttpError":
+                raise
             status_code = getattr(g_exc.resp, "status", 500)
             msg = (
                 "Gmail API quota or rate limit exceeded. Try again later."

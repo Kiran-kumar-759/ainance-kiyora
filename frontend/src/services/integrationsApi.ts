@@ -1,9 +1,9 @@
 import { config } from '../lib/config';
 import {
-  extractApiErrorMessage,
   fetchCsrfToken,
   getCsrfFromCookie,
   isValidCsrfToken,
+  readResponseErrorMessage,
 } from './authApi';
 import {
   IntegrationConnectionSummary,
@@ -59,13 +59,7 @@ async function integrationRequest<T>(endpoint: string, options: RequestInit = {}
   }
 
   if (!response.ok) {
-    let errData: unknown = null;
-    try {
-      errData = await response.json();
-    } catch {
-      errData = await response.text().catch(() => null);
-    }
-    throw new Error(extractApiErrorMessage(errData, response.status));
+    throw new Error(await readResponseErrorMessage(response));
   }
 
   return (await response.json()) as T;
