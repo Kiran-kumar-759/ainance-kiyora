@@ -84,8 +84,10 @@ def create_application(runtime_settings: Settings | None = None) -> FastAPI:
             "Content-Type",
             "X-CSRF-Token",
             "X-Request-ID",
+            "X-PIN-Reauth-Token",
+            "X-Passive-Poll",
         ],
-        expose_headers=["X-Request-ID"],
+        expose_headers=["X-Request-ID", "X-App-Lock", "X-PIN-Reauth-Required"],
     )
 
     @app.middleware("http")

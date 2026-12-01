@@ -9,9 +9,11 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
-    get_current_user,
+    get_current_session_and_user,
     get_db,
     get_session_token_from_cookie_or_header,
+    pin_service,
+    require_unlocked_session,
     verify_csrf,
 )
 from app.core.security import hash_token
@@ -45,6 +47,7 @@ class UpiActor:
 
 
 def resolve_upi_actor(
+    request: Request,
     db: Session = Depends(get_db),
     raw_auth_token: str | None = Depends(get_session_token_from_cookie_or_header),
     upi_session_token: str | None = Header(None, alias="X-UPI-Session-Token"),
@@ -55,9 +58,10 @@ def resolve_upi_actor(
       2) Standard authenticated user session (cookie / Bearer).
     If both are supplied, verifies they belong to the exact same user.
     """
+    cookie_session = None
     cookie_user: User | None = None
     if raw_auth_token:
-        cookie_user = get_current_user(db=db, raw_token=raw_auth_token)
+        cookie_session, cookie_user = get_current_session_and_user(db=db, raw_token=raw_auth_token)
 
     if upi_session_token:
         session = _upi_repo.get_session_by_token_hash(db, hash_token(upi_session_token.strip()))
@@ -88,7 +92,9 @@ def resolve_upi_actor(
             )
         return UpiActor(user=session.user, session=session, actor_name="mobile_session")
 
-    if cookie_user is not None:
+    if cookie_user is not None and cookie_session is not None:
+        is_passive = request.headers.get("X-Passive-Poll") == "1"
+        pin_service.enforce_unlocked_session(db, cookie_session, cookie_user, is_passive_poll=is_passive)
         return UpiActor(user=cookie_user, session=None, actor_name="desktop_user")
 
     raise HTTPException(
@@ -118,7 +124,7 @@ def create_payment_session(
     req: DemoPaymentSessionCreateRequest,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_unlocked_session),
     _: None = Depends(verify_csrf),
 ):
     return simulator_service.create_session(
@@ -137,7 +143,7 @@ def create_payment_session(
 def list_payment_sessions(
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_unlocked_session),
 ):
     return simulator_service.list_sessions(
         db, current_user, requested_origin=_request_origin(request)
@@ -179,7 +185,7 @@ async def stream_payment_session_events(
     session_id: uuid.UUID,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_unlocked_session),
 ):
     # Verify ownership immediately before opening stream
     initial = simulator_service.get_session(
@@ -241,7 +247,7 @@ def revoke_payment_session(
     session_id: uuid.UUID,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_unlocked_session),
     _: None = Depends(verify_csrf),
 ):
     return simulator_service.revoke_session(

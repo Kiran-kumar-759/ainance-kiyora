@@ -4,7 +4,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_user, get_db, require_sensitive_pin_reauth
 from app.models.user import User
 from app.schemas.analytics.reports import (
     FinancialReportResponse,
@@ -192,6 +192,7 @@ def export_report_csv(
     source: str | None = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _reauth: None = Depends(require_sensitive_pin_reauth),
 ):
     filename, csv_content = report_service.export_report_csv(
         db=db,

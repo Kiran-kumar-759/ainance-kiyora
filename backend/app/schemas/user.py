@@ -14,6 +14,11 @@ class UserResponse(BaseModel):
     is_active: bool
     is_email_verified: bool
     onboarding_completed: bool
+    pin_enabled: bool = False
+    pin_length: int = 6
+    pin_updated_at: datetime | None = None
+    pin_auto_lock_seconds: int = 300
+    pin_require_for_sensitive_actions: bool = False
     created_at: datetime
     last_login_at: datetime | None = None
 

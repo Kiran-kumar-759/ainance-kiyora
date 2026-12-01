@@ -59,6 +59,15 @@ class Settings(BaseSettings):
     CSRF_COOKIE_NAME: str = "pfm_csrf"
     CSRF_HEADER_NAME: str = "X-CSRF-Token"
 
+    # Security PIN & Inactivity Lock Settings
+    PIN_PEPPER: str | None = None
+    PIN_DEFAULT_LENGTH: int = 6
+    PIN_DEFAULT_AUTO_LOCK_SECONDS: int = 300
+    PIN_MAX_FAILED_ATTEMPTS: int = 5
+    PIN_LOCKOUT_BASE_SECONDS: int = 60
+    PIN_RESET_TOKEN_EXPIRE_MINUTES: int = 10
+    PIN_REAUTH_TOKEN_EXPIRE_SECONDS: int = 300
+
     # Token Lifespans
     EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS: int = 24
     PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 60

@@ -7,12 +7,15 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.security import hash_token, verify_csrf_token_signature
 from app.db.session import get_db
+from app.models.auth import UserSession
 from app.models.user import User
 from app.repositories.session_repository import SessionRepository
 from app.repositories.user_repository import UserRepository
+from app.services.pin_service import PinService
 
 session_repo = SessionRepository()
 user_repo = UserRepository()
+pin_service = PinService(session_repo=session_repo)
 
 
 def get_session_token_from_cookie_or_header(
@@ -28,12 +31,12 @@ def get_session_token_from_cookie_or_header(
     return None
 
 
-def get_current_user(
+def get_current_session_and_user(
     db: Session = Depends(get_db),
     raw_token: str | None = Depends(get_session_token_from_cookie_or_header),
-) -> User:
+) -> tuple[UserSession, User]:
     """
-    Validates server-managed session from HttpOnly cookie and returns the authenticated User.
+    Validates server-managed session from HttpOnly cookie and returns (UserSession, User).
     Enforces strict user ownership and automatic session expiry verification.
     """
     if not raw_token:
@@ -69,7 +72,56 @@ def get_current_user(
     if (now - session.last_used_at).total_seconds() > 60:
         session_repo.update_last_used(db, session)
 
+    return session, user
+
+
+def get_current_user(
+    db: Session = Depends(get_db),
+    raw_token: str | None = Depends(get_session_token_from_cookie_or_header),
+) -> User:
+    """Validates session and returns the authenticated User (without PIN lock enforcement)."""
+    _, user = get_current_session_and_user(db=db, raw_token=raw_token)
     return user
+
+
+def require_unlocked_session(
+    request: Request,
+    session_and_user: tuple[UserSession, User] = Depends(get_current_session_and_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """
+    Enforces server-side Security PIN unlock and inactivity auto-lock for protected financial APIs.
+    """
+    session, user = session_and_user
+    is_passive = request.headers.get("X-Passive-Poll") == "1"
+    pin_service.enforce_unlocked_session(db, session, user, is_passive_poll=is_passive)
+    return user
+
+
+def require_sensitive_pin_reauth(
+    session_and_user: tuple[UserSession, User] = Depends(get_current_session_and_user),
+    db: Session = Depends(get_db),
+    pin_reauth_token: str | None = Header(None, alias="X-PIN-Reauth-Token"),
+) -> None:
+    """Enforces short-lived single-use PIN reauthentication for sensitive actions when enabled."""
+    session, user = session_and_user
+    pin_service.consume_sensitive_reauth_token(db, session, user, pin_reauth_token)
+
+
+def require_transfer_pin_reauth(
+    session_and_user: tuple[UserSession, User] = Depends(get_current_session_and_user),
+    db: Session = Depends(get_db),
+    pin_reauth_token: str | None = Header(None, alias="X-PIN-Reauth-Token"),
+) -> None:
+    """Enforces single-use Security PIN verification on fund transfers whenever a PIN is configured."""
+    session, user = session_and_user
+    pin_service.consume_sensitive_reauth_token(
+        db,
+        session,
+        user,
+        pin_reauth_token,
+        always_when_pin_enabled=True,
+    )
 
 
 def require_verified_user(

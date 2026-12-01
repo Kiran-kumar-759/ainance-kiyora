@@ -3,7 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db, verify_csrf
+from app.api.deps import get_current_user, get_db, require_transfer_pin_reauth, verify_csrf
 from app.models.user import User
 from app.schemas.finance.transfer import (
     TransferCreateRequest,
@@ -21,6 +21,7 @@ def execute_transfer(
     req: TransferCreateRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _transfer_reauth: None = Depends(require_transfer_pin_reauth),
     _: None = Depends(verify_csrf),
 ):
     """Executes an atomic money transfer between two user accounts with dual ledger postings."""
@@ -55,6 +56,7 @@ def reverse_transfer(
     req: TransferReverseRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _transfer_reauth: None = Depends(require_transfer_pin_reauth),
     _: None = Depends(verify_csrf),
 ):
     """Reverses a transfer atomically and recalculates source and destination account balances."""

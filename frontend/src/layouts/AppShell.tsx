@@ -127,7 +127,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [quickSearch, setQuickSearch] = useState('');
   const [activeDashTab, setActiveDashTab] = useState('top');
   const [tooltip, setTooltip] = useState<{ label: string; x: number; y: number; side: boolean } | null>(null);
-  const { user, preferences, isAuthenticated, logout } = useAuth();
+  const { user, preferences, isAuthenticated, isPinLocked, pinStatus, lockApp, logout } = useAuth();
   const compactSidebar = Boolean(preferences?.notification_preferences?.compact_sidebar);
   const onboardingLocked = Boolean(isAuthenticated && user && user.onboarding_completed === false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -146,7 +146,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const hideTooltip = () => setTooltip(null);
 
   const loadNotifications = async () => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated || isPinLocked) {
       setNotifications([]);
       setUnreadCount(0);
       return;
@@ -760,6 +760,19 @@ export const AppShell: React.FC<AppShellProps> = ({
                     <Settings className="w-3.5 h-3.5" />
                     <span>Workspace Settings</span>
                   </button>
+                  {pinStatus?.pin_enabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        void lockApp();
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs text-[#8BEE42] hover:bg-[#8BEE42]/10 flex items-center gap-2"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Lock App Now</span>
+                    </button>
+                  )}
                   <div className="my-1 border-t border-white/[0.08]" />
                   <button
                     type="button"

@@ -4,13 +4,16 @@ from fastapi import APIRouter, Cookie, Depends, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
+    get_current_session_and_user,
     get_current_user,
     get_db,
     get_session_token_from_cookie_or_header,
+    require_sensitive_pin_reauth,
     verify_csrf,
 )
 from app.core.config import settings
 from app.core.security import generate_csrf_token, verify_csrf_token_signature
+from app.models.auth import UserSession
 from app.models.user import User
 from app.schemas.auth import (
     AuthResponse,
@@ -215,12 +218,32 @@ def logout_all(
     response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _reauth: None = Depends(require_sensitive_pin_reauth),
     _: None = Depends(verify_csrf),
 ):
     """Revokes all active sessions for the authenticated user and clears cookies."""
     count = auth_service.logout_all(db, current_user.id)
     _clear_auth_cookies(response)
     return MessageResponse(message=f"Logged out from {count} active device(s).")
+
+
+@router.post(
+    "/logout-others",
+    response_model=MessageResponse,
+    summary="Sign out of all other sessions while keeping this browser signed in",
+)
+def logout_other_sessions(
+    db: Session = Depends(get_db),
+    session_and_user: tuple[UserSession, User] = Depends(get_current_session_and_user),
+    _reauth: None = Depends(require_sensitive_pin_reauth),
+    _: None = Depends(verify_csrf),
+):
+    """Revokes all other active sessions for the user except the current session."""
+    session, user = session_and_user
+    count = auth_service.session_repo.revoke_all_for_user(
+        db, user.id, except_session_id=session.id
+    )
+    return MessageResponse(message=f"Signed out from {count} other active session(s).")
 
 
 @router.get(
@@ -339,6 +362,7 @@ def change_password(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     raw_token: str | None = Depends(get_session_token_from_cookie_or_header),
+    _reauth: None = Depends(require_sensitive_pin_reauth),
     _: None = Depends(verify_csrf),
 ):
     """Updates user password after verifying current credentials and optionally revokes other sessions."""

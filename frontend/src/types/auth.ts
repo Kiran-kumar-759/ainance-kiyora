@@ -5,6 +5,11 @@ export interface User {
   is_active: boolean;
   is_email_verified: boolean;
   onboarding_completed: boolean;
+  pin_enabled?: boolean;
+  pin_length?: number;
+  pin_updated_at?: string | null;
+  pin_auto_lock_seconds?: number;
+  pin_require_for_sensitive_actions?: boolean;
   created_at: string;
   last_login_at: string | null;
 }

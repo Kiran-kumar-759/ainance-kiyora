@@ -185,6 +185,7 @@ class AuthService:
             expires_at=expires_at,
             user_agent=user_agent,
             ip_address=client_ip,
+            is_pin_locked=bool(user.pin_enabled and user.pin_hash),
         )
 
         # 6. Generate CSRF Token

@@ -8,6 +8,7 @@ from app.models.assistant import (
 from app.models.auth import (
     EmailVerificationToken,
     PasswordResetToken,
+    PinResetToken,
     UserPreference,
     UserSession,
 )
@@ -92,6 +93,7 @@ __all__ = [
     "UserSession",
     "EmailVerificationToken",
     "PasswordResetToken",
+    "PinResetToken",
     "UserPreference",
     "FinancialAccount",
     "FinancialCategory",

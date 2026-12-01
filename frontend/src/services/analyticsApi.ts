@@ -1,4 +1,5 @@
 import { config } from '../lib/config';
+import { handlePinSecurityResponse } from '../lib/pinSecurityBridge';
 import { readResponseErrorMessage } from './authApi';
 import {
   AccountAnalyticsDetailResponse,
@@ -43,11 +44,12 @@ function buildQueryString(params: Record<string, string | undefined | null>): st
 async function analyticsGet<T>(endpoint: string, params: Record<string, string | undefined | null> = {}): Promise<T> {
   const qs = buildQueryString(params);
   const url = `${config.apiBaseUrl}${endpoint}${qs}`;
-  const response = await fetch(url, {
+  let response = await fetch(url, {
     method: 'GET',
     headers: { Accept: 'application/json' },
     credentials: 'include',
   });
+  response = await handlePinSecurityResponse(response);
 
   if (!response.ok) {
     throw new Error(await readResponseErrorMessage(response));
@@ -181,9 +183,16 @@ export const analyticsApi = {
       source: params.source,
     });
     const url = `${config.apiBaseUrl}/api/v1/reports/export/csv${qs}`;
-    const response = await fetch(url, {
+    let response = await fetch(url, {
       method: 'GET',
       credentials: 'include',
+    });
+    response = await handlePinSecurityResponse(response, async (reauthToken) => {
+      return await fetch(url, {
+        method: 'GET',
+        headers: { 'X-PIN-Reauth-Token': reauthToken },
+        credentials: 'include',
+      });
     });
     if (!response.ok) {
       throw new Error(await readResponseErrorMessage(response));

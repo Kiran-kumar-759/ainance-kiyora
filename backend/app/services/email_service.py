@@ -249,5 +249,49 @@ class EmailService:
             return True, "delivered", "Email dispatched via configured SMTP server."
         return False, "failed", "SMTP dispatch failed; scheduled for retry."
 
+    def send_pin_recovery_otp_email(
+        self,
+        to_email: str,
+        full_name: str,
+        otp_code: str,
+        expire_minutes: int = 10,
+    ) -> bool:
+        """Sends a single-use 6-digit email OTP to assist Security PIN recovery."""
+        subject = f"Security PIN Recovery Code — {settings.APP_NAME}"
+        plain_text = (
+            f"Hello {full_name},\n\n"
+            f"Your single-use verification code to reset your FinSight AI Security PIN is:\n"
+            f"{otp_code}\n\n"
+            f"This code expires in {expire_minutes} minutes.\n"
+            f"Never share this code with anyone. If you did not request a PIN reset, please secure your account password immediately.\n"
+        )
+        html_text = f"""
+        <!DOCTYPE html>
+        <html>
+        <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px;">
+            <div style="background-color: #0b100d; padding: 20px; border-radius: 12px 12px 0 0; text-align: center;">
+                <h1 style="color: #8BEE42; margin: 0; font-size: 20px;">{settings.APP_NAME}</h1>
+            </div>
+            <div style="background-color: #ffffff; padding: 28px; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 12px 12px;">
+                <h2 style="font-size: 18px; color: #0f172a; margin-top: 0;">Security PIN Recovery Code</h2>
+                <p>Hello {full_name},</p>
+                <p>Use the single-use verification code below after re-entering your account password to reset your Security PIN:</p>
+                <div style="margin: 24px 0; text-align: center; font-size: 28px; letter-spacing: 6px; font-weight: 700; color: #06130a; background: #ecfdf5; border: 1px solid #86efac; border-radius: 10px; padding: 14px;">
+                    {otp_code}
+                </div>
+                <p style="font-size: 12px; color: #64748b;">This code expires in {expire_minutes} minutes. If you did not request a PIN reset, sign out of active devices and change your password.</p>
+            </div>
+        </body>
+        </html>
+        """
+        message = EmailMessage(
+            to_email=to_email,
+            subject=subject,
+            html_content=html_text,
+            plain_content=plain_text,
+            token=otp_code,
+        )
+        return self._deliver(message)
+
 
 email_service = EmailService()

@@ -2,7 +2,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, String, Uuid
+from sqlalchemy import Boolean, DateTime, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from app.models.auth import (
         EmailVerificationToken,
         PasswordResetToken,
+        PinResetToken,
         UserPreference,
         UserSession,
     )
@@ -37,6 +38,22 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    # Security PIN fields (Argon2id hash of server-peppered PIN; never exposed)
+    pin_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    pin_length: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
+    pin_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    pin_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pin_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pin_failed_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pin_locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pin_last_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    pin_auto_lock_seconds: Mapped[int] = mapped_column(Integer, default=300, nullable=False)
+    pin_require_for_sensitive_actions: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -70,6 +87,11 @@ class User(Base):
     )
     reset_tokens: Mapped[list["PasswordResetToken"]] = relationship(
         "PasswordResetToken",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    pin_reset_tokens: Mapped[list["PinResetToken"]] = relationship(
+        "PinResetToken",
         back_populates="user",
         cascade="all, delete-orphan",
     )

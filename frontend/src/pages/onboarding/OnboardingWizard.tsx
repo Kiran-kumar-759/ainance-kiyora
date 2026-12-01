@@ -285,6 +285,10 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       } else {
         await refreshUser();
         const dest = postOnboardingDestination || 'dashboard';
+        if (!user?.pin_enabled && onNavigate) {
+          onNavigate('pin-setup');
+          return;
+        }
         if (onNavigate && dest !== 'dashboard') {
           onNavigate(dest);
         } else {
@@ -315,7 +319,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         await authApi.skipOnboarding();
       }
       await refreshUser();
-      onComplete('dashboard');
+      if (!user?.pin_enabled && onNavigate) {
+        onNavigate('pin-setup');
+      } else {
+        onComplete('dashboard');
+      }
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to skip onboarding.');
     } finally {

@@ -14,7 +14,12 @@ import { AuthPortalPage } from '../pages/auth/AuthPortalPage';
 import { ForgotPasswordPage } from '../pages/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '../pages/auth/ResetPasswordPage';
 import { VerifyEmailPage } from '../pages/auth/VerifyEmailPage';
+import { SecurityPinCard } from '../components/security/SecurityPinCard';
+import { PinRecoveryModal } from '../components/security/PinRecoveryModal';
+import { registerSensitiveReauthRequester } from '../lib/pinSecurityBridge';
+import { authApi } from '../services/authApi';
 import { TransactionNavigationFilters } from '../types/analytics';
+import { PinLength } from '../types/pin';
 import { upiSimulatorApi } from '../services/upiSimulatorApi';
 
 // Lazy-load rich workspace modules so initial public bundle stays lean
@@ -131,6 +136,7 @@ const PROTECTED_VIEWS = new Set([
   'sessions',
   'settings',
   'onboarding',
+  'pin-setup',
 ]);
 
 const PUBLIC_STANDALONE_VIEWS = new Set([
@@ -167,7 +173,18 @@ const AppContent: React.FC = () => {
     refresh,
   } = useSystemStatus();
 
-  const { user, preferences, isAuthenticated, isLoading: authLoading, logout } = useAuth();
+  const {
+    user,
+    preferences,
+    pinStatus,
+    isPinLocked,
+    isAuthenticated,
+    isLoading: authLoading,
+    logout,
+    setupPin,
+    verifyPin,
+    refreshPinStatus,
+  } = useAuth();
   const initialRoute = useRef(getViewFromLocation());
   const [currentView, setCurrentView] = useState<string>(initialRoute.current.view);
   const [tokenParam, setTokenParam] = useState<string>(initialRoute.current.token);
@@ -177,7 +194,23 @@ const AppContent: React.FC = () => {
   const [pendingProtectedView, setPendingProtectedView] = useState<string | null>(() =>
     PROTECTED_VIEWS.has(initialRoute.current.view) ? initialRoute.current.view : null
   );
+  const [forgotPinOpen, setForgotPinOpen] = useState<boolean>(false);
+  const [reauthResolveRef, setReauthResolveRef] = useState<{
+    resolve: (token: string | null) => void;
+  } | null>(null);
+  const pendingReauthTokenRef = useRef<string | null>(null);
   const didAutoRedirectOnAuthRef = useRef(false);
+
+  useEffect(() => {
+    registerSensitiveReauthRequester(
+      () =>
+        new Promise<string | null>((resolve) => {
+          pendingReauthTokenRef.current = null;
+          setReauthResolveRef({ resolve });
+        })
+    );
+    return () => registerSensitiveReauthRequester(null);
+  }, []);
 
   const navigateWithUrl = (
     view: string,
@@ -233,6 +266,8 @@ const AppContent: React.FC = () => {
       didAutoRedirectOnAuthRef.current = true;
       if (user && user.onboarding_completed === false) {
         navigateWithUrl('onboarding', { replace: true });
+      } else if (pinStatus?.pin_setup_required) {
+        navigateWithUrl('pin-setup', { replace: true });
       } else if (pendingProtectedView) {
         const dest = pendingProtectedView;
         setPendingProtectedView(null);
@@ -242,9 +277,9 @@ const AppContent: React.FC = () => {
         navigateWithUrl(String(landing), { replace: true });
       }
     }
-  }, [isAuthenticated, currentView, preferences, user, pendingProtectedView]);
+  }, [isAuthenticated, currentView, preferences, user, pinStatus?.pin_setup_required, pendingProtectedView]);
 
-  // Enforce authentication and onboarding gate on protected workspace routes
+  // Enforce authentication, onboarding, and PIN setup gates on protected workspace routes
   useEffect(() => {
     if (authLoading) return;
     if (!isAuthenticated && PROTECTED_VIEWS.has(currentView)) {
@@ -268,8 +303,27 @@ const AppContent: React.FC = () => {
       !onboardingAllowedViews.has(currentView)
     ) {
       navigateWithUrl('onboarding', { replace: true });
+      return;
     }
-  }, [authLoading, isAuthenticated, user, currentView]);
+    if (
+      isAuthenticated &&
+      user?.onboarding_completed &&
+      pinStatus?.pin_setup_required &&
+      PROTECTED_VIEWS.has(currentView) &&
+      currentView !== 'pin-setup' &&
+      currentView !== 'onboarding'
+    ) {
+      navigateWithUrl('pin-setup', { replace: true });
+      return;
+    }
+  }, [
+    authLoading,
+    isAuthenticated,
+    user,
+    pinStatus?.pin_setup_required,
+    preferences,
+    currentView,
+  ]);
 
   const handleNavigate = (view: string, nextTxFilters?: TransactionNavigationFilters) => {
     didAutoRedirectOnAuthRef.current = true;
@@ -281,8 +335,10 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     if (
       !isAuthenticated ||
+      isPinLocked ||
       import.meta.env.MODE === 'test' ||
       currentView === 'upi-simulator' ||
+      currentView === 'pin-setup' ||
       currentView === 'login'
     ) {
       return;
@@ -410,11 +466,36 @@ const AppContent: React.FC = () => {
         return <ResetPasswordPage token={tokenParam} onNavigate={handleNavigate} />;
       case 'verify-email':
         return <VerifyEmailPage token={tokenParam} onNavigate={handleNavigate} />;
+      case 'pin-setup':
+        return (
+          <SecurityPinCard
+            flow="setup"
+            username={user?.full_name || 'User'}
+            initialLength={6}
+            allowLengthSwitch
+            onSavePin={async (pin, len) => {
+              await setupPin(pin, pin, len);
+            }}
+            onSignOut={async () => {
+              await logout();
+              handleNavigate('login');
+            }}
+            onComplete={() => {
+              const landing =
+                preferences?.notification_preferences?.default_landing_view || 'dashboard';
+              handleNavigate(String(landing));
+            }}
+          />
+        );
       case 'onboarding':
         return (
           <OnboardingWizard
             onNavigate={handleNavigate}
             onComplete={(nextView?: string) => {
+              if (!user?.pin_enabled && !pinStatus?.pin_enabled) {
+                handleNavigate('pin-setup');
+                return;
+              }
               handleNavigate(nextView || 'dashboard');
             }}
           />
@@ -442,26 +523,111 @@ const AppContent: React.FC = () => {
     }
   };
 
-  // Full-bleed Landing, Auth, and Mobile UPI Simulator views without AppShell chrome
-  if (PUBLIC_STANDALONE_VIEWS.has(currentView)) {
+  // Server-enforced Security PIN Unlock gate (prevents protected views & data rendering while locked)
+  const pinLockExemptView =
+    currentView === 'foundation' ||
+    currentView === 'upi-simulator' ||
+    currentView === 'pin-setup' ||
+    currentView === 'forgot-password' ||
+    currentView === 'reset-password' ||
+    currentView === 'verify-email';
+
+  if (isAuthenticated && user && isPinLocked && !pinLockExemptView) {
+    const activePinLen: PinLength = pinStatus?.pin_length === 4 ? 4 : 6;
     return (
-      <div className="min-h-screen bg-slate-50">
+      <>
+        <SecurityPinCard
+          flow="unlock"
+          username={user.full_name || user.email}
+          initialLength={activePinLen}
+          initialRetryAfterSeconds={pinStatus?.retry_after_seconds ?? null}
+          onVerifyPin={verifyPin}
+          onForgotPin={() => setForgotPinOpen(true)}
+          onSignOut={async () => {
+            await logout();
+            handleNavigate('login');
+          }}
+        />
+        <PinRecoveryModal
+          isOpen={forgotPinOpen}
+          userEmail={user.email}
+          initialPinLength={activePinLen}
+          onClose={() => setForgotPinOpen(false)}
+          onRecovered={async () => {
+            setForgotPinOpen(false);
+            await refreshPinStatus();
+          }}
+        />
+      </>
+    );
+  }
+
+  // Full-bleed Landing, Auth, PIN Setup, and Mobile UPI Simulator views without AppShell chrome
+  if (PUBLIC_STANDALONE_VIEWS.has(currentView) || currentView === 'pin-setup') {
+    return (
+      <div className="min-h-screen bg-[#050805]">
         <Suspense fallback={<ViewLoader />}>{renderContent()}</Suspense>
       </div>
     );
   }
 
   return (
-    <AppShell
-      backendReachable={backendReachable}
-      databaseReady={databaseReady}
-      isLoading={statusLoading || authLoading}
-      onRefresh={refresh}
-      currentView={currentView}
-      onNavigate={handleNavigate}
-    >
-      <Suspense fallback={<ViewLoader />}>{renderContent()}</Suspense>
-    </AppShell>
+    <>
+      <AppShell
+        backendReachable={backendReachable}
+        databaseReady={databaseReady}
+        isLoading={statusLoading || authLoading}
+        onRefresh={refresh}
+        currentView={currentView}
+        onNavigate={handleNavigate}
+      >
+        <Suspense fallback={<ViewLoader />}>{renderContent()}</Suspense>
+      </AppShell>
+
+      {reauthResolveRef && user && (
+        <div
+          className="fixed inset-0 z-[100]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Security PIN confirmation"
+        >
+          <SecurityPinCard
+            flow="reauth"
+            isOverlay
+            username={user.full_name || user.email}
+            initialLength={pinStatus?.pin_length === 4 ? 4 : 6}
+            customHeading="Confirm Security PIN"
+            customSubtitle="Enter your PIN to authorize this sensitive operation."
+            onVerifyPin={async (pin) => {
+              try {
+                const res = await authApi.reauthSensitiveAction(pin);
+                pendingReauthTokenRef.current = res.reauth_token;
+                return { ok: true, message: 'PIN verified.' };
+              } catch (err: unknown) {
+                return {
+                  ok: false,
+                  message:
+                    err instanceof Error ? err.message : 'Incorrect PIN. Please try again.',
+                };
+              }
+            }}
+            onComplete={() => {
+              const resolver = reauthResolveRef.resolve;
+              const token = pendingReauthTokenRef.current;
+              pendingReauthTokenRef.current = null;
+              setReauthResolveRef(null);
+              resolver(token);
+            }}
+            onCancel={() => {
+              const resolver = reauthResolveRef.resolve;
+              pendingReauthTokenRef.current = null;
+              setReauthResolveRef(null);
+              resolver(null);
+            }}
+          />
+        </div>
+      )}
+    </>
   );
 };
 

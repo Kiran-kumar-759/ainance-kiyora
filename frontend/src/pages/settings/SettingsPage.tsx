@@ -30,6 +30,8 @@ import { integrationsApi } from '../../services/integrationsApi';
 import { UserAiPreference, WebProviderId, WebProviderStatus } from '../../types/assistant';
 import { PrivacyDataSummary, UserSession } from '../../types/auth';
 import { IntegrationItem } from '../../types/integrations';
+import { SecurityPinSettingsPanel } from '../../components/security/SecurityPinSettingsPanel';
+import { handlePinSecurityResponse } from '../../lib/pinSecurityBridge';
 
 import { BrandShowcaseTab } from './BrandShowcaseTab';
 
@@ -374,9 +376,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
     }
   };
 
-  const handleExportCsv = (endpoint: string) => {
-    if (typeof window !== 'undefined') {
-      window.open(`${config.apiBaseUrl}${endpoint}`, '_blank', 'noopener,noreferrer');
+  const handleExportCsv = async (endpoint: string) => {
+    try {
+      const url = `${config.apiBaseUrl}${endpoint}`;
+      let response = await fetch(url, { method: 'GET', credentials: 'include' });
+      response = await handlePinSecurityResponse(response, async (reauthToken) => {
+        return await fetch(url, {
+          method: 'GET',
+          headers: { 'X-PIN-Reauth-Token': reauthToken },
+          credentials: 'include',
+        });
+      });
+      if (!response.ok) {
+        setStatusMessage({ type: 'error', text: `Export failed with status ${response.status}.` });
+        return;
+      }
+      const csvText = await response.text();
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = endpoint.split('/').pop()?.split('?')[0] || 'export.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+    } catch (err: unknown) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to export financial CSV.',
+      });
     }
   };
 
@@ -582,6 +611,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate }) => {
           {/* 2. SECURITY & SESSIONS */}
           {activeTab === 'security' && (
             <div className="space-y-5">
+              <SecurityPinSettingsPanel
+                sessions={sessions}
+                onSessionsChanged={loadSessions}
+                onStatusMessage={setStatusMessage}
+              />
+
               <form
                 onSubmit={(e) => void handleChangePassword(e)}
                 className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 space-y-4"

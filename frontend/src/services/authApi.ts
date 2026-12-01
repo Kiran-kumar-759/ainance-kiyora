@@ -1,4 +1,12 @@
 import { config } from '../lib/config';
+import { handlePinSecurityResponse, notifySessionPinLocked } from '../lib/pinSecurityBridge';
+import {
+  PinLength,
+  PinReauthTokenResponse,
+  PinResetChallenge,
+  PinStatus,
+  PinVerifyResult,
+} from '../types/pin';
 import {
   AuthResponse,
   DashboardAccessResponse,
@@ -63,6 +71,9 @@ export async function fetchCsrfToken(forceRefresh = false): Promise<string> {
 }
 
 export async function readResponseErrorMessage(response: Response): Promise<string> {
+  if (response.status === 423) {
+    notifySessionPinLocked();
+  }
   let data: unknown = null;
   try {
     const rawText = await response.text();
@@ -175,16 +186,37 @@ async function authRequest<T>(
     cachedCsrfToken = freshCookieToken;
   }
 
+  response = await handlePinSecurityResponse(response, async (reauthToken) => {
+    headers['X-PIN-Reauth-Token'] = reauthToken;
+    return await fetch(url, {
+      ...options,
+      headers,
+      credentials: 'include',
+    });
+  });
+
   const isJson = response.headers.get('content-type')?.includes('application/json');
   const data = isJson ? await response.json() : await response.text();
 
   if (!response.ok) {
     const errorMsg = extractApiErrorMessage(data, response.status);
+    const isCredentialCheckEndpoint =
+      endpoint.includes('/auth/pin/forgot/verify-password') ||
+      endpoint.includes('/auth/pin/disable') ||
+      endpoint.includes('/auth/pin/reauth') ||
+      endpoint.includes('/auth/change-password');
+    const lowerErr = errorMsg.toLowerCase();
+    const isSessionInvalidError =
+      lowerErr.includes('session') ||
+      lowerErr.includes('credentials were not provided') ||
+      lowerErr.includes('inactive or not found');
+
     if (
       response.status === 401 &&
       !endpoint.includes('/auth/login') &&
       !endpoint.includes('/auth/register') &&
       !endpoint.includes('/auth/me') &&
+      (!isCredentialCheckEndpoint || isSessionInvalidError) &&
       typeof window !== 'undefined'
     ) {
       window.dispatchEvent(new CustomEvent('pfm:session-expired', { detail: errorMsg }));
@@ -339,5 +371,178 @@ export const authApi = {
   skipOnboarding: () =>
     authRequest<OnboardingStatus>('/api/v1/onboarding/skip', {
       method: 'POST',
+    }),
+
+  logoutOthers: () =>
+    authRequest<MessageResponse>('/api/v1/auth/logout-others', {
+      method: 'POST',
+    }),
+
+  getPinStatus: () => authRequest<PinStatus>('/api/v1/auth/pin/status'),
+
+  setupPin: (pin: string, confirmPin: string, pinLength: PinLength = 6) =>
+    authRequest<PinStatus>('/api/v1/auth/pin/setup', {
+      method: 'POST',
+      body: JSON.stringify({ pin, confirm_pin: confirmPin, pin_length: pinLength }),
+    }),
+
+  verifyPin: async (pin: string): Promise<PinVerifyResult> => {
+    const url = `${config.apiBaseUrl}/api/v1/auth/pin/verify`;
+    let token = cachedCsrfToken || getCsrfFromCookie();
+    if (!isValidCsrfToken(token)) {
+      token = await fetchCsrfToken(true);
+    }
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    if (token) {
+      headers['X-CSRF-Token'] = token;
+    }
+
+    let response = await fetch(url, {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: JSON.stringify({ pin }),
+    });
+
+    if (response.status === 403) {
+      try {
+        const cloned = response.clone();
+        const errJson = await cloned.json();
+        if (String(errJson?.detail || '').toLowerCase().includes('csrf')) {
+          const freshToken = await fetchCsrfToken(true);
+          if (freshToken) {
+            headers['X-CSRF-Token'] = freshToken;
+            response = await fetch(url, {
+              method: 'POST',
+              headers,
+              credentials: 'include',
+              body: JSON.stringify({ pin }),
+            });
+          }
+        }
+      } catch {
+        // Ignore parse failures
+      }
+    }
+
+    if (response.status === 401 || response.status === 429) {
+      let body: unknown = null;
+      try {
+        body = await response.json();
+      } catch {
+        body = null;
+      }
+      const detail =
+        body && typeof body === 'object' && 'detail' in body
+          ? (body as { detail: unknown }).detail
+          : body;
+      if (detail && typeof detail === 'object') {
+        const d = detail as {
+          message?: string;
+          locked?: boolean;
+          retry_after_seconds?: number;
+          attempts_left?: number;
+        };
+        return {
+          ok: false,
+          locked: Boolean(d.locked || response.status === 429),
+          retry_after_seconds: d.retry_after_seconds ?? null,
+          attempts_left: d.attempts_left ?? null,
+          message: d.message || 'Incorrect PIN. Please try again.',
+        };
+      }
+      return {
+        ok: false,
+        locked: response.status === 429,
+        message: typeof detail === 'string' ? detail : 'Incorrect PIN. Please try again.',
+      };
+    }
+
+    if (!response.ok) {
+      const msg = await readResponseErrorMessage(response);
+      throw new AuthApiError(msg, response.status);
+    }
+
+    return (await response.json()) as PinVerifyResult;
+  },
+
+  lockPinSession: () =>
+    authRequest<PinStatus>('/api/v1/auth/pin/lock', {
+      method: 'POST',
+    }),
+
+  recordPinActivity: () =>
+    authRequest<PinStatus>('/api/v1/auth/pin/activity', {
+      method: 'POST',
+    }),
+
+  changePin: (
+    currentPin: string,
+    newPin: string,
+    confirmNewPin: string,
+    pinLength: PinLength
+  ) =>
+    authRequest<PinStatus>('/api/v1/auth/pin/change', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_pin: currentPin,
+        new_pin: newPin,
+        confirm_new_pin: confirmNewPin,
+        pin_length: pinLength,
+      }),
+    }),
+
+  disablePin: (password: string) =>
+    authRequest<PinStatus>('/api/v1/auth/pin/disable', {
+      method: 'POST',
+      body: JSON.stringify({ password, confirm: true }),
+    }),
+
+  requestPinRecoveryOtp: () =>
+    authRequest<PinResetChallenge>('/api/v1/auth/pin/forgot/request-otp', {
+      method: 'POST',
+    }),
+
+  verifyPasswordForPinReset: (password: string, emailOtp?: string) =>
+    authRequest<PinResetChallenge>('/api/v1/auth/pin/forgot/verify-password', {
+      method: 'POST',
+      body: JSON.stringify({
+        password,
+        email_otp: emailOtp?.trim() ? emailOtp.trim() : undefined,
+      }),
+    }),
+
+  confirmPinReset: (
+    resetToken: string,
+    newPin: string,
+    confirmNewPin: string,
+    pinLength: PinLength
+  ) =>
+    authRequest<PinStatus>('/api/v1/auth/pin/forgot/reset', {
+      method: 'POST',
+      body: JSON.stringify({
+        reset_token: resetToken,
+        new_pin: newPin,
+        confirm_new_pin: confirmNewPin,
+        pin_length: pinLength,
+      }),
+    }),
+
+  updatePinSecuritySettings: (payload: {
+    pin_auto_lock_seconds?: number;
+    pin_require_for_sensitive_actions?: boolean;
+  }) =>
+    authRequest<PinStatus>('/api/v1/auth/pin/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  reauthSensitiveAction: (pin: string) =>
+    authRequest<PinReauthTokenResponse>('/api/v1/auth/pin/reauth', {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
     }),
 };

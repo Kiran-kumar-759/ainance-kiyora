@@ -3,7 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db, verify_csrf
+from app.api.deps import get_current_user, get_db, require_sensitive_pin_reauth, verify_csrf
 from app.models.user import User
 from app.schemas.finance.account import (
     AccountCreateRequest,
@@ -64,6 +64,7 @@ def update_account(
     req: AccountUpdateRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _reauth: None = Depends(require_sensitive_pin_reauth),
     _: None = Depends(verify_csrf),
 ):
     """Updates permitted account fields (name, type, institution, masked identifier)."""
@@ -80,6 +81,7 @@ def update_opening_balance(
     req: AccountOpeningBalanceUpdateRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _reauth: None = Depends(require_sensitive_pin_reauth),
     _: None = Depends(verify_csrf),
 ):
     """Corrects opening balance with audit trail preservation and ledger recalculation."""
@@ -91,6 +93,7 @@ def archive_account(
     account_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    _reauth: None = Depends(require_sensitive_pin_reauth),
     _: None = Depends(verify_csrf),
 ):
     """Safely archives an account, preserving all historical transactions and ledger postings."""

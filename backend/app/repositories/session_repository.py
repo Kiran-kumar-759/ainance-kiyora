@@ -18,6 +18,7 @@ class SessionRepository:
         expires_at: datetime,
         user_agent: str | None = None,
         ip_address: str | None = None,
+        is_pin_locked: bool = False,
     ) -> UserSession:
         now = datetime.now(UTC)
         session = UserSession(
@@ -27,6 +28,10 @@ class SessionRepository:
             expires_at=expires_at,
             last_used_at=now,
             revoked_at=None,
+            pin_verified_at=None if is_pin_locked else now,
+            pin_locked_at=now if is_pin_locked else None,
+            is_pin_locked=is_pin_locked,
+            last_activity_at=now,
             user_agent=user_agent,
             ip_address=ip_address,
         )

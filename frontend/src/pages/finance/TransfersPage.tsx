@@ -1,15 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   RefreshCw,
   AlertCircle,
   RotateCcw,
   CheckCircle2,
+  ShieldCheck,
+  Lock,
   X,
   Wallet,
 } from 'lucide-react';
+import { SecurityPinCard } from '../../components/security/SecurityPinCard';
+import { useOptionalAuth } from '../../context/AuthContext';
+import { authApi } from '../../services/authApi';
 import { financeApi } from '../../services/financeApi';
 import { FinancialAccount, FinancialTransfer } from '../../types/finance';
+import { PinLength } from '../../types/pin';
 import { formatINR, formatDate } from '../../lib/formatters';
 import { useToast } from '../../components/ui/ToastProvider';
 
@@ -19,6 +25,9 @@ interface TransfersPageProps {
 
 export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
   const { pushToast } = useToast();
+  const auth = useOptionalAuth();
+  const pinEnabled = Boolean(auth?.pinStatus?.pin_enabled ?? auth?.user?.pin_enabled);
+  const pinLength: PinLength = (auth?.pinStatus?.pin_length ?? auth?.user?.pin_length) === 4 ? 4 : 6;
   const [transfers, setTransfers] = useState<FinancialTransfer[]>([]);
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -41,6 +50,14 @@ export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
   const [reversalReason, setReversalReason] = useState<string>('Accidental transfer');
   const [isReversing, setIsReversing] = useState<boolean>(false);
   const [reversalError, setReversalError] = useState<string | null>(null);
+
+  // Security PIN authorization modal state for fund transfers & reversals
+  const [pendingPinAction, setPendingPinAction] = useState<
+    | { kind: 'transfer' }
+    | { kind: 'reverse'; transfer: FinancialTransfer; reason: string }
+    | null
+  >(null);
+  const transferReauthTokenRef = useRef<string | null>(null);
 
   const loadData = async () => {
     setIsLoading(true);
@@ -95,15 +112,28 @@ export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
       return;
     }
 
+    if (pinEnabled) {
+      transferReauthTokenRef.current = null;
+      setPendingPinAction({ kind: 'transfer' });
+      return;
+    }
+
+    await performTransfer();
+  };
+
+  const performTransfer = async (reauthToken?: string) => {
     setIsSubmitting(true);
     try {
-      await financeApi.executeTransfer({
+      const payload = {
         source_account_id: sourceAccountId,
         destination_account_id: destAccountId,
         amount,
         transfer_date: transferDate,
         description: description.trim() || undefined,
-      });
+      };
+      await (reauthToken
+        ? financeApi.executeTransfer(payload, reauthToken)
+        : financeApi.executeTransfer(payload));
 
       setSuccessMessage('Transfer executed successfully!');
       pushToast({
@@ -123,14 +153,17 @@ export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
     }
   };
 
-  const handleConfirmReversal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reversingTransfer || isReversing) return;
-
+  const executeReversalWithToken = async (
+    targetTransfer: FinancialTransfer,
+    reason: string,
+    reauthToken?: string
+  ) => {
     setIsReversing(true);
     setReversalError(null);
     try {
-      await financeApi.reverseTransfer(reversingTransfer.id, reversalReason.trim());
+      await (reauthToken
+        ? financeApi.reverseTransfer(targetTransfer.id, reason, reauthToken)
+        : financeApi.reverseTransfer(targetTransfer.id, reason));
       setReversingTransfer(null);
       await loadData();
       setSuccessMessage('Transfer reversed and account balances restored.');
@@ -140,6 +173,20 @@ export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
     } finally {
       setIsReversing(false);
     }
+  };
+
+  const handleConfirmReversal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reversingTransfer || isReversing) return;
+
+    const cleanReason = reversalReason.trim();
+    if (pinEnabled) {
+      transferReauthTokenRef.current = null;
+      setPendingPinAction({ kind: 'reverse', transfer: reversingTransfer, reason: cleanReason });
+      return;
+    }
+
+    await executeReversalWithToken(reversingTransfer, cleanReason);
   };
 
   const sourceAccount = accounts.find((a) => a.id === sourceAccountId);
@@ -166,9 +213,17 @@ export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Transfer Form Box */}
         <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm h-fit">
-          <div className="flex items-center space-x-2 pb-4 border-b border-gray-100">
-            <ArrowRightLeft className="w-5 h-5 text-blue-600" />
-            <h2 className="text-base font-semibold text-gray-900">Execute Money Transfer</h2>
+          <div className="flex items-center justify-between pb-4 border-b border-gray-100">
+            <div className="flex items-center space-x-2">
+              <ArrowRightLeft className="w-5 h-5 text-blue-600" />
+              <h2 className="text-base font-semibold text-gray-900">Execute Money Transfer</h2>
+            </div>
+            {pinEnabled && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <ShieldCheck className="w-3 h-3" />
+                PIN Protected
+              </span>
+            )}
           </div>
 
           {formError && (
@@ -316,8 +371,12 @@ export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
                 disabled={isSubmitting}
                 className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm rounded-lg shadow-sm transition-colors flex items-center justify-center space-x-1.5"
               >
-                {isSubmitting && <RefreshCw className="w-4 h-4 animate-spin" />}
-                <span>Transfer Funds</span>
+                {isSubmitting ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : pinEnabled ? (
+                  <Lock className="w-4 h-4" />
+                ) : null}
+                <span>{pinEnabled ? 'Verify PIN & Transfer Funds' : 'Transfer Funds'}</span>
               </button>
             </form>
           )}
@@ -467,6 +526,60 @@ export const TransfersPage: React.FC<TransfersPageProps> = ({ onNavigate }) => {
               </div>
             </form>
           </div>
+        </div>
+      )}
+      {/* Security PIN Lock Modal for Fund Transfer & Reversal Authorization */}
+      {pendingPinAction && (
+        <div
+          className="fixed inset-0 z-[100]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Authorize fund transfer with Security PIN"
+        >
+          <SecurityPinCard
+            flow="reauth"
+            isOverlay
+            username={auth?.user?.full_name || auth?.user?.email || 'User'}
+            initialLength={pinLength}
+            customHeading={
+              pendingPinAction.kind === 'transfer'
+                ? 'Authorize Fund Transfer'
+                : 'Authorize Transfer Reversal'
+            }
+            customSubtitle={
+              pendingPinAction.kind === 'transfer'
+                ? `Enter your ${pinLength}-digit Security PIN to transfer ${formatINR(amount)} from ${sourceAccount?.name || 'Source'} to ${destAccount?.name || 'Destination'}.`
+                : `Enter your ${pinLength}-digit Security PIN to reverse ${formatINR(pendingPinAction.transfer.amount)}.`
+            }
+            onVerifyPin={async (enteredPin) => {
+              try {
+                const res = await authApi.reauthSensitiveAction(enteredPin);
+                transferReauthTokenRef.current = res.reauth_token;
+                return { ok: true, message: 'PIN verified.' };
+              } catch (err: unknown) {
+                return {
+                  ok: false,
+                  message:
+                    err instanceof Error ? err.message : 'Incorrect PIN. Please try again.',
+                };
+              }
+            }}
+            onComplete={async () => {
+              const token = transferReauthTokenRef.current || undefined;
+              transferReauthTokenRef.current = null;
+              const action = pendingPinAction;
+              setPendingPinAction(null);
+              if (action.kind === 'transfer') {
+                await performTransfer(token);
+              } else {
+                await executeReversalWithToken(action.transfer, action.reason, token);
+              }
+            }}
+            onCancel={() => {
+              transferReauthTokenRef.current = null;
+              setPendingPinAction(null);
+            }}
+          />
         </div>
       )}
     </div>

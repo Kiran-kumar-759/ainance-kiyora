@@ -34,6 +34,33 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
+def _pepper_pin(pin: str) -> str:
+    """
+    Applies a server-side HMAC-SHA256 secret pepper to numeric PIN input
+    prior to Argon2id hashing/verification, preserving leading zeros.
+    """
+    pepper_secret = (settings.PIN_PEPPER or settings.SECRET_KEY).encode("utf-8")
+    return hmac.new(pepper_secret, f"pfm-pin-v1:{pin}".encode(), hashlib.sha256).hexdigest()
+
+
+def hash_pin(pin: str) -> str:
+    """Hashes a numeric PIN string with server-side pepper + salted Argon2id."""
+    return _password_hasher.hash(_pepper_pin(pin))
+
+
+def verify_pin(pin: str, pin_hash: str) -> bool:
+    """
+    Verifies a plaintext numeric PIN against its peppered Argon2id hash in constant time.
+    Never logs or reflects the raw PIN.
+    """
+    if not pin or not pin_hash:
+        return False
+    try:
+        return _password_hasher.verify(pin_hash, _pepper_pin(pin))
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
+
+
 def generate_secure_token() -> str:
     """Generates a cryptographically secure 256-bit URL-safe random string."""
     return secrets.token_urlsafe(32)

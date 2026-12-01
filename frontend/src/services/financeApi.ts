@@ -1,4 +1,5 @@
 import { config } from '../lib/config';
+import { handlePinSecurityResponse } from '../lib/pinSecurityBridge';
 import {
   extractApiErrorMessage,
   fetchCsrfToken,
@@ -88,6 +89,15 @@ async function financeRequest<T>(
   if (response.status === 204) {
     return {} as T;
   }
+
+  response = await handlePinSecurityResponse(response, async (reauthToken) => {
+    headers['X-PIN-Reauth-Token'] = reauthToken;
+    return await fetch(url, {
+      ...options,
+      headers,
+      credentials: 'include',
+    });
+  });
 
   const isJson = response.headers.get('content-type')?.includes('application/json');
   const data = isJson ? await response.json() : await response.text();
@@ -272,16 +282,20 @@ export const financeApi = {
   },
 
   // Transfers
-  async executeTransfer(data: {
-    source_account_id: string;
-    destination_account_id: string;
-    amount: string | number;
-    currency?: string;
-    transfer_date: string;
-    description?: string;
-  }): Promise<FinancialTransfer> {
+  async executeTransfer(
+    data: {
+      source_account_id: string;
+      destination_account_id: string;
+      amount: string | number;
+      currency?: string;
+      transfer_date: string;
+      description?: string;
+    },
+    pinReauthToken?: string
+  ): Promise<FinancialTransfer> {
     return financeRequest<FinancialTransfer>('/api/v1/finance/transfers', {
       method: 'POST',
+      headers: pinReauthToken ? { 'X-PIN-Reauth-Token': pinReauthToken } : undefined,
       body: JSON.stringify(data),
     });
   },
@@ -292,11 +306,16 @@ export const financeApi = {
     );
   },
 
-  async reverseTransfer(id: string, reason: string): Promise<FinancialTransfer> {
+  async reverseTransfer(
+    id: string,
+    reason: string,
+    pinReauthToken?: string
+  ): Promise<FinancialTransfer> {
     return financeRequest<FinancialTransfer>(
       `/api/v1/finance/transfers/${id}/reverse`,
       {
         method: 'POST',
+        headers: pinReauthToken ? { 'X-PIN-Reauth-Token': pinReauthToken } : undefined,
         body: JSON.stringify({ reason }),
       }
     );
